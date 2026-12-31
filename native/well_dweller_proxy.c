@@ -1182,7 +1182,10 @@ static int markers_discover(void) {
     }
     markers_scan_ctx mx;
     memset(&mx, 0, sizeof(mx));
+    log_line("markers: scan start limit=0x%llx", (unsigned long long)g_profile->map_fast_scan_limit);
     scan_memory(magic_pat, sizeof(magic_pat), g_profile->map_fast_scan_limit, markers_magic_cb, &mx);
+    log_line("markers: scan done found=%d abort=%d candidates=%d nodes=%d",
+             mx.found, mx.abort, mx.candidates, mx.nodes);
     if (mx.found) return markers_accept(&mx);
     if (mx.abort) {
         log_line("markers: scan limit reached; keeping markers unavailable");

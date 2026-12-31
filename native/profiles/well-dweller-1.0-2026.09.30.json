@@ -51,7 +51,7 @@
     "allow_full_scan": false
   },
   "markers": {
-    "enabled": false,
+    "enabled": true,
     "table_magic": "0xdeadc0de",
     "owner_offset": -24,
     "data_offset": 40,

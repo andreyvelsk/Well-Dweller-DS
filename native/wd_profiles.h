@@ -99,7 +99,7 @@ static const wd_profile WD_PROFILES[] = {
         106U,
         1610612736ULL,
         0,
-        0,
+        1,
         3735929054U,
         -24LL,
         40LL,

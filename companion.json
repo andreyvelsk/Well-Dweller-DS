@@ -2,7 +2,7 @@
   "format": 1,
   "id": "well-dweller-ds",
   "name": "Well Dweller DS",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "andrey_velsk",
   "description": "Live explored map of Well Dweller",
   "games": [
@@ -27,5 +27,7 @@
       "WINEDLLOVERRIDES": "winmm=n,b"
     }
   },
-  "permissions": []
+  "permissions": [
+    "game-files:read"
+  ]
 }

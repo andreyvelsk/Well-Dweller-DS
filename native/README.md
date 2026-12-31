@@ -259,7 +259,7 @@ A profile JSON contains everything that normally moves between game builds:
 - `map`: `len`, `columns`, `fast_scan_limit`, `allow_full_scan` (false in the
   bundled profile: stability over completeness — no background full-range
   scans);
-- `markers`: `enabled` (false in the bundled profile), `table_magic`,
+- `markers`: `enabled` (true in the bundled profile), `table_magic`,
   `owner_offset`, `data_offset`, `min_table_size`, `size_alignment`,
   `max_table_size`, `max_entries`, `field_ids`.
 
@@ -347,9 +347,10 @@ Then fully restart Well Dweller. Useful checks:
 - **Fallback profile**: a build without an exact `exe_sha256` uses the default
   profile. Its `profile_match` is `false`; the page shows a delayed hint if no
   live map appears.
-- **Markers**: disabled in the bundled profile for stability; `markers`
-  messages are not sent and `hello.capabilities.markers` is `false`. Set
-  `markers.enabled: true` in a profile only after verifying it on that build.
+- **Markers**: enabled in the bundled profile; `markers` messages are sent
+  and `hello.capabilities.markers` is `true` once the live marker table is
+  found. Set `markers.enabled: false` in a profile if the table layout is not
+  verified for that build.
 - **No commands**: the DLL does not accept page commands yet; all incoming
   data is ignored.
 - **Reconnect behaviour**: cached `map` and `markers` are re-sent on reconnect;

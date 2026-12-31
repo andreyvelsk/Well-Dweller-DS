@@ -17,9 +17,7 @@ needed to rebuild and extend both sides.
 ## What the companion shows
 
 The live explored map of Well Dweller in two modes (Cell/grid and Painted),
-with the player's position and the current cell. The page also supports live
-in-game map markers when marker discovery is enabled in the active profile;
-the bundled safe profile keeps marker discovery disabled for stability.
+with the player's position and live in-game map markers.
 Both modes support pinch zoom and free panning of the whole map. A control
 toolbar provides map-mode switching and a single center/follow-player button
 (panning the map resets follow). Player and followed-map movement are smoothed;
@@ -81,10 +79,10 @@ The backend is the `WINMM.dll` proxy in `native/well_dweller_proxy.c`:
   (falling back to the default profile and logging the actual hash);
 - finds the live globals block by profile signature, reads player coordinates,
   room map origin, saved room, currency and the clamped map marker;
-- locates the live `map_full` YYString in the game process's memory, using
-  only the profile's fast scan range in the safe bundled profile (no
-  background full-range scans); marker discovery is implemented and
-  profile-gated but disabled in the bundled profile;
+- locates the live `map_full` YYString and the live `_map_mark_wrapper`
+  marker table in the game process's memory using the profile's fast scan
+  range (no background full-range scans); marker discovery is enabled in the
+  bundled profile;
 - connects to DroidDeck's listening link on `127.0.0.1:27341`, sends the token
   as the first line, then a `hello` capability snapshot and live `state`,
   `map` and `markers` JSON lines (re-sending cached map/markers on reconnect);
@@ -153,7 +151,7 @@ Implementation notes and controls: [`docs/FRONTEND.md`](docs/FRONTEND.md).
 
 ```sh
 python3 tools/pack.py .
-# -> dist/well-dweller-ds-0.2.0.ddcompanion
+# -> dist/well-dweller-ds-0.2.1.ddcompanion
 ```
 
 `tools/pack.py` includes only the runtime package: `companion.json`, `page/`
@@ -195,8 +193,8 @@ A release zip should be attached to a tagged GitHub release and listed in
 - Backend memory offsets/signatures are build-specific. The bundled profile
   targets Well Dweller 1.0 (v. 9.30.2026); a game update may require adding a
   new profile under `native/profiles/` and rebuilding `game/WINMM.dll`.
-- Marker discovery is disabled in the bundled profile (`markers.enabled:
-  false`) as a safety measure; map and player state work without it.
+- Marker discovery reads the live `_map_mark_wrapper` table from the game's
+  fast scan range (`markers.enabled: true` in the bundled profile).
 - The backend ignores incoming commands; no `commands` permission is used.
 
 ## Credits and license

@@ -107,25 +107,13 @@
     #emptyTitle { font-size: 16px; font-weight: 600; }
     #emptySub { color: var(--dim); font-size: 12px; max-width: 320px; }
 
-    #cellHighlight {
-      position: absolute;
-      left: 0;
-      top: 0;
-      display: none;
-      pointer-events: none;
-      background: rgba(255, 191, 71, 0.13);
-      border: 1px solid rgba(255, 191, 71, 0.55);
-      z-index: 2;
-      will-change: transform, width, height;
-      transition: transform 0.18s linear, width 0.18s linear, height 0.18s linear;
-    }
     #playerMarker {
       position: absolute;
       left: 0;
       top: 0;
-      width: 18px;
-      height: 18px;
-      margin: -9px 0 0 -9px;
+      width: 32px;
+      height: 28px;
+      margin: -14px 0 0 -16px;
       display: none;
       pointer-events: none;
       will-change: transform;
@@ -134,37 +122,28 @@
     }
     #playerMarker.visible { display: block; }
     body.interacting #playerMarker,
-    body.interacting #cellHighlight,
-    body.snapping #playerMarker,
-    body.snapping #cellHighlight { transition: none; }
+    body.snapping #playerMarker { transition: none; }
     #playerMarker::before {
       content: "";
       position: absolute;
       left: 50%;
       top: 50%;
-      width: 20px;
-      height: 20px;
-      margin: -10px 0 0 -10px;
-      border-radius: 50%;
-      background: radial-gradient(circle, rgba(255, 191, 71, 0.55) 0%, rgba(255, 191, 71, 0.22) 46%, rgba(255, 191, 71, 0) 72%);
-      animation: pulse 1.8s ease-in-out infinite;
+      width: 72px;
+      height: 71px;
+      margin: -35.5px 0 0 -36px;
+      background: var(--player-ring, none) center / contain no-repeat;
+      animation: playerMarkerSpin 4.4s linear infinite;
     }
     #playerMarker::after {
       content: "";
       position: absolute;
-      left: 50%;
-      top: 50%;
-      width: 12px;
-      height: 12px;
-      margin: -6px 0 0 -6px;
-      border-radius: 50%;
-      background: var(--accent);
-      border: 2px solid #fffaf0;
-      box-shadow: 0 0 0 1.5px rgba(24, 16, 2, 0.85), 0 1px 6px rgba(0, 0, 0, 0.7);
+      inset: 0;
+      background: var(--player-icon, none) center / contain no-repeat;
+      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
     }
-    @keyframes pulse {
-      0%, 100% { transform: scale(0.72); opacity: 0.8; }
-      50% { transform: scale(1.28); opacity: 0.3; }
+    @keyframes playerMarkerSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(-360deg); }
     }
     @media (max-width: 440px) {
       .ctl { width: 42px; height: 42px; border-radius: 12px; }
@@ -174,7 +153,6 @@
 </head>
 <body>
   <canvas id="map" aria-label="Well Dweller map"></canvas>
-  <div id="cellHighlight"></div>
   <div id="playerMarker"></div>
 
   <div id="empty">
@@ -213,14 +191,13 @@
     // canonical coordinate system, so both styles share one camera.
     var CELL_W = 24, CELL_H = 16, ORIGIN_X = 3, ORIGIN_Y = 3;
     var COLS = 106, MAP_LEN = 6719;
-    var SPRITE_URL = "assets/s_map_small.png";
     var SPRITE_W = 2580, SPRITE_H = 900;
 
     var P_PAGE_W = 3440, P_PAGE_H = 3520;
     var P_PAGE_DEFS = [
-      { name: "s_map_zoom", url: "assets/s_map_zoom.webp", x: 0 },
-      { name: "s_map_zoom2", url: "assets/s_map_zoom2.webp", x: P_PAGE_W },
-      { name: "s_map_zoom3", url: "assets/s_map_zoom3.webp", x: P_PAGE_W * 2 }
+      { name: "s_map_zoom", x: 0 },
+      { name: "s_map_zoom2", x: P_PAGE_W },
+      { name: "s_map_zoom3", x: P_PAGE_W * 2 }
     ];
 
     var WORLD_W = SPRITE_W;
@@ -231,13 +208,12 @@
     var DEFAULT_ZOOM = { grid: 0.9, painted: 3.0 };
     var MIN_ZOOM = { grid: 0.08, painted: 0.15 };
     var MAX_ZOOM = { grid: 4.5, painted: 4.5 };
-    var MARKER_META_URL = "assets/markers/markers.json";
     var MARKER_SCALE = 0.25; // marker sprite px -> canonical px
+    var DATA_WIN_URL = "/game/data.win";
 
     var canvas = document.getElementById("map");
     var ctx = canvas.getContext("2d");
     var playerMarkerEl = document.getElementById("playerMarker");
-    var cellHighlightEl = document.getElementById("cellHighlight");
     var styleBtnEl = document.getElementById("styleBtn");
     var followBtnEl = document.getElementById("followBtn");
     var emptyEl = document.getElementById("empty");
@@ -288,69 +264,370 @@
     maskedCanvas.width = SPRITE_W;
     maskedCanvas.height = SPRITE_H;
     var maskedCtx = maskedCanvas.getContext("2d");
-    var sprite = new Image();
+    var sprite = null;
     var imageLoaded = false;
-    var imageError = false;
     var maskDirty = false;
+    var paintedPages = [];
+    var paintedLoadedCount = 0;
+    var markerMeta = {};
+    var markerImages = {};
+    var assetsReady = false;
+    var assetsError = null;
 
-    sprite.onload = function () {
-      imageLoaded = true;
-      imageError = false;
-      SPRITE_W = sprite.naturalWidth || SPRITE_W;
-      SPRITE_H = sprite.naturalHeight || SPRITE_H;
+    // Game art is extracted from the installed game's data.win at runtime:
+    // the companion package ships no game assets.
+    var MAP_SPRITES = ["s_map_small", "s_map_zoom", "s_map_zoom2", "s_map_zoom3"];
+    var PLAYER_SPRITES = ["s_player_map_ic", "s_marker_map_zoom2"];
+    var MARKER_SPRITE_RX = /^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon)$/;
+
+    function StreamCursor(reader) {
+      this.reader = reader;
+      this.chunks = [];
+      this.avail = 0;
+      this.pos = 0;
+      this.done = false;
+    }
+    StreamCursor.prototype.fill = function (need) {
+      var self = this;
+      function pump() {
+        if (self.avail >= need || self.done) return Promise.resolve();
+        return self.reader.read().then(function (res) {
+          if (res.done) { self.done = true; return; }
+          var chunk = res.value;
+          if (!chunk || !chunk.length) return pump();
+          self.chunks.push(chunk);
+          self.avail += chunk.length;
+          return pump();
+        });
+      }
+      return pump();
+    };
+    StreamCursor.prototype.consume = function (n) {
+      this.pos += n;
+      this.avail -= n;
+      while (n > 0) {
+        var c = this.chunks[0];
+        if (c.length <= n) {
+          n -= c.length;
+          this.chunks.shift();
+        } else {
+          this.chunks[0] = c.subarray(n);
+          n = 0;
+        }
+      }
+    };
+    StreamCursor.prototype.read = function (n) {
+      var self = this;
+      return this.fill(n).then(function () {
+        if (self.avail < n) throw new Error("data.win ended early");
+        var out = new Uint8Array(n);
+        var off = 0;
+        var idx = 0;
+        var left = n;
+        while (left > 0) {
+          var c = self.chunks[idx++];
+          var take = Math.min(left, c.length);
+          out.set(c.subarray(0, take), off);
+          off += take;
+          left -= take;
+        }
+        self.consume(n);
+        return out;
+      });
+    };
+    StreamCursor.prototype.skip = function (n) {
+      var self = this;
+      while (n > 0) {
+        if (self.avail <= 0) {
+          return self.reader.read().then(function (res) {
+            if (res.done || !res.value || !res.value.length) throw new Error("data.win ended early");
+            var take = Math.min(n, res.value.length);
+            self.pos += take;
+            n -= take;
+            if (take < res.value.length) {
+              self.chunks.push(res.value.subarray(take));
+              self.avail += res.value.length - take;
+            }
+            return self.skip(n);
+          });
+        }
+        var take = Math.min(n, self.avail);
+        self.consume(take);
+        n -= take;
+      }
+      return Promise.resolve();
+    };
+    StreamCursor.prototype.collect = function (ranges) {
+      var self = this;
+      ranges.sort(function (a, b) { return a.start - b.start; });
+      var maxEnd = ranges.reduce(function (m, r) { return Math.max(m, r.end); }, 0);
+      var idx = 0;
+      function pump() {
+        if (idx >= ranges.length || self.pos >= maxEnd) return Promise.resolve();
+        var r = ranges[idx];
+        if (self.pos >= r.end) { idx++; return pump(); }
+        if (self.pos < r.start) {
+          return self.skip(r.start - self.pos).then(pump);
+        }
+        var need = Math.min(r.end - self.pos, maxEnd - self.pos);
+        return self.read(need).then(function (bytes) {
+          if (!r.buf) r.buf = new Uint8Array(r.end - r.start);
+          var at = self.pos - need - r.start;
+          r.buf.set(bytes, at);
+          return pump();
+        });
+      }
+      return pump();
+    };
+
+    function readU32(u8, off) {
+      return (u8[off] | (u8[off + 1] << 8) | (u8[off + 2] << 16) | (u8[off + 3] << 24)) >>> 0;
+    }
+    function readU16(u8, off) {
+      return u8[off] | (u8[off + 1] << 8);
+    }
+    function readCString(u8, start, end) {
+      var e = start;
+      while (e < end && u8[e] !== 0) e++;
+      var out = "";
+      for (var i = start; i < e; i++) out += String.fromCharCode(u8[i]);
+      return out;
+    }
+
+    function decodePng(bytes) {
+      var blob = new Blob([bytes], { type: "image/png" });
+      var url = URL.createObjectURL(blob);
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("could not decode game texture")); };
+        img.src = url;
+      });
+    }
+
+    function cropSprite(pageImg, meta, tp, scale) {
+      var c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(meta.w * scale));
+      c.height = Math.max(1, Math.round(meta.h * scale));
+      var cx = c.getContext("2d");
+      cx.imageSmoothingEnabled = true;
+      cx.imageSmoothingQuality = "high";
+      cx.drawImage(pageImg, tp.sx, tp.sy, tp.sw, tp.sh,
+        tp.tx * scale, tp.ty * scale, tp.tw * scale, tp.th * scale);
+      return c;
+    }
+
+    function loadGameArtwork() {
+      if (!window.fetch) {
+        assetsError = "Fetch API is unavailable.";
+        requestRender(); updateEmpty();
+        return;
+      }
+      fetch(DATA_WIN_URL).then(function (res) {
+        if (!res.ok) throw new Error("data.win is not readable (" + res.status + ")");
+        if (!res.body || !res.body.getReader) throw new Error("streaming fetch is unavailable");
+        var cursor = new StreamCursor(res.body.getReader());
+        var sprtChunk = null, tpagChunk = null, strgChunk = null;
+        var sprtStart = 0, tpagStart = 0, strgStart = 0, txtrStart = 0;
+        function readChunks() {
+          return cursor.read(16).then(function (hdr) {
+            if (readCString(hdr, 0, 4) !== "FORM" || readCString(hdr, 8, 12) !== "GEN8")
+              throw new Error("unexpected data.win header");
+            var gen8Size = readU32(hdr, 12);
+            var chunkStart = 16 + gen8Size;
+            return cursor.skip(Math.max(0, chunkStart - cursor.pos));
+          }).then(function () {
+            function next() {
+              var chunkDataStart = cursor.pos + 8;
+              return cursor.read(8).then(function (head) {
+                var name = readCString(head, 0, 4);
+                var size = readU32(head, 4);
+                if (name === "SPRT" || name === "TPAG" || name === "STRG") {
+                  return cursor.read(size).then(function (bytes) {
+                    if (name === "SPRT") { sprtChunk = bytes; sprtStart = chunkDataStart; }
+                    else if (name === "TPAG") { tpagChunk = bytes; tpagStart = chunkDataStart; }
+                    else { strgChunk = bytes; strgStart = chunkDataStart; }
+                    return next();
+                  });
+                }
+                if (name === "TXTR") {
+                  txtrStart = chunkDataStart;
+                  return readTxtr(cursor, size, sprtChunk, tpagChunk, strgChunk, sprtStart, tpagStart, strgStart);
+                }
+                return cursor.skip(size).then(next);
+              });
+            }
+            return next();
+          });
+        }
+
+        function readTxtr(cur, size, sprtBytes, tpagBytes, strgBytes, sprtBase, tpagBase, strgBase) {
+          var txtrStart = cur.pos;
+          if (!sprtBytes || !tpagBytes) throw new Error("sprite chunks are missing from data.win");
+          return cur.read(4).then(function (cntBytes) {
+            var texCount = readU32(cntBytes, 0);
+            return cur.read(texCount * 4).then(function (ptrBytes) {
+              var ptrs = [];
+              var maxEnd = 0;
+              for (var i = 0; i < texCount; i++) {
+                var p = readU32(ptrBytes, i * 4);
+                ptrs.push(p);
+                if (p + 28 > maxEnd) maxEnd = p + 28;
+              }
+              if (maxEnd < cur.pos) throw new Error("invalid texture table");
+              return cur.read(maxEnd - cur.pos).then(function (entryBytes) {
+                var base = cur.pos - entryBytes.length;
+                var textures = [];
+                for (var j = 0; j < texCount; j++) {
+                  var off = ptrs[j] - base;
+                  if (off < 0 || off + 28 > entryBytes.length) throw new Error("invalid texture entry");
+                  textures.push({
+                    pngLen: readU32(entryBytes, off + 8),
+                    w: readU32(entryBytes, off + 12),
+                    h: readU32(entryBytes, off + 16),
+                    pngPtr: readU32(entryBytes, off + 24)
+                  });
+                }
+                // Parse sprites + texture-page items.
+                var sc = readU32(sprtBytes, 0);
+                var spritePtrs = [];
+                for (var si = 0; si < sc; si++) spritePtrs.push(readU32(sprtBytes, 4 + si * 4));
+                var sprites = {};
+                for (var sk = 0; sk < spritePtrs.length; sk++) {
+                  var sp = spritePtrs[sk] - sprtBase;
+                  if (sp < 0 || sp + 92 > sprtBytes.length) continue;
+                  var namePtr = readU32(sprtBytes, sp);
+                  var nameOff = namePtr - strgBase;
+                  if (nameOff < 0 || nameOff >= strgBytes.length) continue;
+                  var name = readCString(strgBytes, nameOff, Math.min(strgBytes.length, nameOff + 80));
+                  if (!name) continue;
+                  if (MAP_SPRITES.indexOf(name) < 0 && PLAYER_SPRITES.indexOf(name) < 0 && !MARKER_SPRITE_RX.test(name))
+                    continue;
+                  sprites[name] = {
+                    name: name,
+                    w: readU32(sprtBytes, sp + 4),
+                    h: readU32(sprtBytes, sp + 8),
+                    ox: readU32(sprtBytes, sp + 48),
+                    oy: readU32(sprtBytes, sp + 52),
+                    texPtr: readU32(sprtBytes, sp + 88)
+                  };
+                }
+                var tc = readU32(tpagBytes, 0);
+                var tpagPtrs = [];
+                var tpagSet = {};
+                for (var ti = 0; ti < tc; ti++) {
+                  var tp = readU32(tpagBytes, 4 + ti * 4);
+                  tpagPtrs.push(tp);
+                  tpagSet[tp] = 1;
+                }
+                var tpag = {};
+                for (var tj = 0; tj < tpagPtrs.length; tj++) {
+                  var tptr = tpagPtrs[tj];
+                  var toff = tptr - tpagBase;
+                  if (toff < 0 || toff + 22 > tpagBytes.length) continue;
+                  tpag[tptr] = {
+                    sx: readU16(tpagBytes, toff + 0),
+                    sy: readU16(tpagBytes, toff + 2),
+                    sw: readU16(tpagBytes, toff + 4),
+                    sh: readU16(tpagBytes, toff + 6),
+                    tx: readU16(tpagBytes, toff + 8),
+                    ty: readU16(tpagBytes, toff + 10),
+                    tw: readU16(tpagBytes, toff + 12),
+                    th: readU16(tpagBytes, toff + 14),
+                    page: readU16(tpagBytes, toff + 20)
+                  };
+                }
+                var selected = {};
+                Object.keys(sprites).forEach(function (name) {
+                  var spr = sprites[name];
+                  var item = tpag[spr.texPtr];
+                  if (item) selected[name] = { spr: spr, tp: item };
+                });
+                if (!selected.s_map_small || !selected.s_map_zoom || !selected.s_map_zoom2 ||
+                    !selected.s_map_zoom3 || !selected.s_player_map_ic || !selected.s_marker_map_zoom2)
+                  throw new Error("map sprites are missing from data.win");
+                // Collect PNG byte ranges for the texture pages we need.
+                var pages = {};
+                Object.keys(selected).forEach(function (name) {
+                  var pg = selected[name].tp.page;
+                  if (!pages[pg]) pages[pg] = true;
+                });
+                var ranges = [];
+                var pageRange = {};
+                Object.keys(pages).forEach(function (pgKey) {
+                  var pg = +pgKey;
+                  var tex = textures[pg];
+                  if (!tex || !tex.pngLen) throw new Error("game texture page " + pg + " is missing");
+                  var r = { start: tex.pngPtr, end: tex.pngPtr + tex.pngLen, buf: null };
+                  ranges.push(r);
+                  pageRange[pg] = r;
+                });
+                // Needed pages always start after the texture entry table.
+                ranges.sort(function (a, b) { return a.start - b.start; });
+                return cur.collect(ranges).then(function () {
+                  try { cur.reader.cancel(); } catch (_) {}
+                  var pageKeys = Object.keys(pageRange);
+                  var decoded = {};
+                  function nextPage(pi) {
+                    if (pi >= pageKeys.length) {
+                      finishArtwork(selected, pageRange, decoded);
+                      return Promise.resolve();
+                    }
+                    var pg = pageKeys[pi];
+                    return decodePng(pageRange[pg].buf).then(function (img) {
+                      decoded[pg] = img;
+                      return nextPage(pi + 1);
+                    });
+                  }
+                  return nextPage(0);
+                });
+              });
+            });
+          });
+        }
+
+        return readChunks();
+      }).catch(function (err) {
+        assetsError = err && err.message ? err.message : "could not read game artwork";
+        assetsReady = false;
+        requestRender();
+        updateEmpty();
+      });
+    }
+
+    function finishArtwork(selected, pageRange, decoded) {
+      var markerNames = Object.keys(selected).filter(function (n) { return MARKER_SPRITE_RX.test(n); });
+      // Decode map + marker sprites from the texture pages.
+      var grid = cropSprite(decoded[selected.s_map_small.tp.page], selected.s_map_small.spr, selected.s_map_small.tp, 1);
+      sprite = grid;
+      SPRITE_W = grid.width;
+      SPRITE_H = grid.height;
       maskedCanvas.width = SPRITE_W;
       maskedCanvas.height = SPRITE_H;
       maskedCtx = maskedCanvas.getContext("2d");
+      imageLoaded = true;
       maskDirty = true;
+      paintedPages = P_PAGE_DEFS.map(function (def) {
+        var s = selected[def.name];
+        return { name: def.name, x: def.x, img: cropSprite(decoded[s.tp.page], s.spr, s.tp, 0.5) };
+      });
+      paintedLoadedCount = paintedPages.length;
+      markerImages = {};
+      markerMeta = {};
+      markerNames.forEach(function (name) {
+        var s = selected[name];
+        markerImages[name] = cropSprite(decoded[s.tp.page], s.spr, s.tp, 1);
+        markerMeta[name] = { w: s.spr.w, h: s.spr.h, ox: s.spr.ox, oy: s.spr.oy };
+      });
+      var playerIcon = cropSprite(decoded[selected.s_player_map_ic.tp.page], selected.s_player_map_ic.spr, selected.s_player_map_ic.tp, 1);
+      var playerRing = cropSprite(decoded[selected.s_marker_map_zoom2.tp.page], selected.s_marker_map_zoom2.spr, selected.s_marker_map_zoom2.tp, 1);
+      playerMarkerEl.style.setProperty("--player-icon", "url(\"" + playerIcon.toDataURL("image/png") + "\")");
+      playerMarkerEl.style.setProperty("--player-ring", "url(\"" + playerRing.toDataURL("image/png") + "\")");
+      assetsReady = true;
+      assetsError = null;
       requestRender();
       updateEmpty();
-    };
-    sprite.onerror = function () {
-      imageLoaded = false;
-      imageError = true;
-      requestRender();
-      updateEmpty();
-    };
-    sprite.src = SPRITE_URL;
-
-    var paintedPages = [];
-    var paintedLoadedCount = 0;
-    var paintedErrors = {};
-    P_PAGE_DEFS.forEach(function (def) {
-      paintedErrors[def.name] = false;
-      var img = new Image();
-      var page = { name: def.name, url: def.url, x: def.x, img: img };
-      img.onload = function () {
-        paintedLoadedCount++;
-        requestRender();
-        updateEmpty();
-      };
-      img.onerror = function () {
-        paintedErrors[def.name] = true;
-        requestRender();
-        updateEmpty();
-      };
-      img.src = def.url;
-      paintedPages.push(page);
-    });
-
-    var markerMeta = {};
-    var markerImages = {};
-    function loadMarkerAssets() {
-      if (!window.fetch) return;
-      fetch(MARKER_META_URL).then(function (r) { return r.json(); }).then(function (meta) {
-        Object.keys(meta).forEach(function (name) {
-          markerMeta[name] = meta[name];
-          var img = new Image();
-          img.onload = function () {
-            markerImages[name] = img;
-            requestRender();
-          };
-          img.src = "assets/markers/" + meta[name].file;
-        });
-      }).catch(function () {});
     }
-    loadMarkerAssets();
 
     function isDrawnCell(mask, i) {
       return mask.charCodeAt(i) === 50; // '2'
@@ -410,19 +687,9 @@
       return { x: pos.x * CELL_W, y: pos.y * CELL_H };
     }
 
-    function styleError() {
-      if (style === "painted") {
-        for (var i = 0; i < P_PAGE_DEFS.length; i++) {
-          if (paintedErrors[P_PAGE_DEFS[i].name]) return P_PAGE_DEFS[i].url;
-        }
-        return null;
-      }
-      return imageError ? SPRITE_URL : null;
-    }
-
     function styleReady() {
-      if (style === "painted") return paintedLoadedCount === paintedPages.length;
-      return imageLoaded;
+      return assetsReady && imageLoaded &&
+        (style !== "painted" || paintedLoadedCount === paintedPages.length);
     }
 
     function clampCamera() {
@@ -458,13 +725,15 @@
         return;
       }
       emptyEl.className = "";
-      var err = styleError();
-      if (err) {
-        emptyTitleEl.textContent = "Map image failed to load";
-        emptySubEl.textContent = err + " is missing from the package.";
+      if (assetsError) {
+        emptyTitleEl.textContent = "Map artwork failed to load";
+        emptySubEl.textContent = "Extracting artwork from Well Dweller data.win failed: " + assetsError + ".";
       } else if (mapMask && !styleReady()) {
         emptyTitleEl.textContent = "Loading map…";
-        emptySubEl.textContent = style === "painted" ? "Loading painted map pages…" : "";
+        emptySubEl.textContent = "Extracting map artwork from the game.";
+      } else if (!styleReady()) {
+        emptyTitleEl.textContent = "Loading map artwork…";
+        emptySubEl.textContent = "Reading sprites from Well Dweller data.win.";
       } else {
         var status = backendInfo && backendInfo.status;
         var caps = backendInfo && backendInfo.capabilities;
@@ -636,7 +905,6 @@
     function updateOverlay() {
       if (!mapMask || !styleReady()) {
         playerMarkerEl.className = "";
-        cellHighlightEl.style.display = "none";
         return;
       }
       var world = null;
@@ -648,24 +916,11 @@
       }
       if (!world) {
         playerMarkerEl.className = "";
-        cellHighlightEl.style.display = "none";
         return;
       }
       var sp = worldToScreen(world.x, world.y);
       playerMarkerEl.style.transform = "translate(" + sp.x.toFixed(2) + "px," + sp.y.toFixed(2) + "px)";
       playerMarkerEl.className = "visible";
-
-      var painted = style === "painted";
-      var col = clamp(Math.floor(world.x / CELL_W), 0, COLS - 1);
-      var row = clamp(Math.floor(world.y / CELL_H), 0, 63);
-      var cx = painted ? col * CELL_W : ORIGIN_X + col * CELL_W;
-      var cy = painted ? row * CELL_H : ORIGIN_Y + row * CELL_H;
-      var tl = worldToScreen(cx, cy);
-      var cw = CELL_W * camera.zoom, ch = CELL_H * camera.zoom;
-      cellHighlightEl.style.display = "block";
-      cellHighlightEl.style.width = cw.toFixed(2) + "px";
-      cellHighlightEl.style.height = ch.toFixed(2) + "px";
-      cellHighlightEl.style.transform = "translate(" + tl.x.toFixed(2) + "px," + tl.y.toFixed(2) + "px)";
     }
 
     function render() {
@@ -1004,6 +1259,7 @@
     updateStyleButton();
     updateFollowButton();
     updateEmpty();
+    loadGameArtwork();
     setInterval(updateEmpty, 1000);
     resizeCanvas();
     requestRender();

@@ -15,9 +15,10 @@ permissions (`permissions: []`) and uses only `droiddeck.onMessage`.
   `s_map_zoom3.webp` laid side by side (`x = 0, 3440, 6880` painted px),
   clipped to the same `'2'` cells, 96×64 per cell. Initial zoom `3.0` CSS px
   per canonical px, so the painted details are larger and sharper.
-- The player marker and current-cell highlight use
-  `state.map_marker_clamped` (fallback `map_pos`): grid px `(x*24, y*16)`,
-  painted px `(x*96, y*64)`.
+- The player marker uses `state.map_marker_clamped` (fallback `map_pos`):
+  grid px `(x*24, y*16)`, painted px `(x*96, y*64)`, and is rendered with
+  the `assets/markers/s_player_map_ic.png` sprite. A spinning
+  `assets/markers/s_marker_map_zoom2.png` ring surrounds the icon.
 - Markers from `markers.items` use `marker.x/y` + `sprite` in cell mode and
   `marker.x_zoom/y_zoom` + `sprite_zoom` in painted mode, with PNG sprites and
   metadata from `assets/markers/`. Unknown sprites fall back to a dot.
@@ -43,10 +44,10 @@ per cell) with a center point and zoom. Both modes share it:
 - **Center & follow button** (`followBtn`): centers the viewport on the player
   and enables continuous camera tracking; a manual map drag disables follow,
   while zooming preserves it. The button shows an active state.
-- **Smoothing**: the player marker and cell highlight use a `0.18s linear` CSS
-  transform transition and the followed camera eases toward the live player
-  position each frame; transitions are disabled during direct touch pan/pinch
-  and snapping camera changes.
+- **Smoothing**: the player marker uses a `0.18s linear` CSS transform
+  transition and the followed camera eases toward the live player position
+  each frame; transitions are disabled during direct touch pan/pinch and
+  snapping camera changes.
 
 The waiting/loading overlay is only shown until the map and style artwork are
 available; there is no connection status badge. It uses `hello.status` for

@@ -44,10 +44,10 @@ of the backend's periodic snapshot refresh (~5 s, same content).
 | `profile_source` | string | `exact` when the executable SHA-256 matched a profile, otherwise `fallback`. |
 | `profile_match` | boolean | `true` only for an exact executable hash match. |
 | `exe_sha256`, `exe_size` | string, integer | Fingerprint of `WellDweller.exe` (useful in diagnostics when `profile_match` is false). |
-| `status` | string | One of `waiting_for_game`, `loading_save`, `searching_map`, `live_no_markers`, `live`. With markers disabled in the bundled profile the steady state is `live_no_markers`. |
+| `status` | string | One of `waiting_for_game`, `loading_save`, `searching_map`, `live_no_markers`, `live`. The steady state with live markers is `live`. |
 | `capabilities.state` | boolean | Globals anchor is known and `state` lines are being produced. |
 | `capabilities.map` | boolean | Live `map_full` mask is available. |
-| `capabilities.markers` | boolean | Live marker table is available (disabled in the bundled safe profile). |
+| `capabilities.markers` | boolean | Live marker table is available (enabled in the bundled profile). |
 
 The page treats `hello` as an informational snapshot. A `fallback` profile is
 normal for builds shipped before the executable hash was recorded; after a
