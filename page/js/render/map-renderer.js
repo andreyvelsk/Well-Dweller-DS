@@ -1,18 +1,20 @@
-import { STYLE } from "../config.js";
+import { GRID, MAP_EDGE_ALPHA, MAP_EDGE_FEATHER, STYLE } from "../config.js";
 import { drawPaintedMap } from "./painted-layer.js";
 import { drawMarkers } from "./marker-layer.js";
+import { SoftMaskCache } from "./soft-mask.js";
 
 // Owns the visible canvas: DPR-aware sizing, frame transform and layer
 // dispatch. Rendering is stateless with respect to app state; the caller
 // passes a complete scene snapshot.
 export class MapRenderer {
-  constructor(canvas, gridLayer) {
+  constructor(canvas, gridLayer, maskBuilder) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.gridLayer = gridLayer;
     this.viewW = 538;
     this.viewH = 405;
     this.dpr = 1;
+    this.masks = new SoftMaskCache(maskBuilder);
   }
 
   resize() {
@@ -51,8 +53,6 @@ export class MapRenderer {
     ctx.translate(-camera.x, -camera.y);
     if (style === STYLE.PAINTED) {
       drawPaintedMap(ctx, {
-        mask,
-        cols,
         paintedPages: artwork.paintedPages,
         camera,
         viewW: this.viewW,
@@ -69,6 +69,23 @@ export class MapRenderer {
         zoom,
       });
     }
+
+    const offsetX = style === STYLE.PAINTED ? 0 : GRID.originX;
+    const offsetY = style === STYLE.PAINTED ? 0 : GRID.originY;
+    const maskCanvas = this.masks.get(mask, cols, {
+      width: worldW,
+      height: worldH,
+      offsetX,
+      offsetY,
+      feather: MAP_EDGE_FEATHER,
+      edgeAlpha: MAP_EDGE_ALPHA,
+    });
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-in";
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(maskCanvas, 0, 0, worldW, worldH);
+    ctx.restore();
     ctx.restore();
 
     drawMarkers(ctx, {

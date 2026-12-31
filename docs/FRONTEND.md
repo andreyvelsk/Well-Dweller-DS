@@ -29,6 +29,7 @@ page/
     ├── assets/             data.win parser (data-win.js -> stream-cursor/binary),
     │                       PNG decode/crop (artwork.js), loader orchestration
     ├── render/             canvas layers: GridLayer, drawPaintedMap, drawMarkers,
+    │                       soft-mask (feathered explored mask cache),
     │                       MapRenderer (DPR sizing, frame transform, dispatch)
     ├── input/              MapGestures: pointer pan and pinch zoom
     ├── ui/                 EmptyOverlay, MapToolbar, PlayerMarkerOverlay, snapOverlay
@@ -45,16 +46,17 @@ unit-tested or reused without the controller.
 ## What it renders
 
 - **Cell (grid) mode** — `s_map_small` (2580×900) extracted from `data.win`,
-  masked per cell by the live `map_full` mask (`'2'` drawn, `'1'` rim and
-  `'0'` hidden stay invisible); 24×16 canonical cells at `(3 + col*24,
-  3 + row*16)`. Initial zoom `0.9` CSS px per canonical px, showing more
-  locations at once.
+  masked by the live `map_full` mask (`'2'` explored cells are opaque; just
+  outside their boundary neighbouring art fades out over 6 canonical px).
+  Cells are 24×16 canonical px at `(3 + col*24, 3 + row*16)`. Initial zoom
+  `0.9` CSS px per canonical px, showing more locations at once.
 - **Painted mode** — `s_map_zoom`, `s_map_zoom2`, `s_map_zoom3` (each
   3440×3520) extracted from `data.win`, cropped at 0.5× and drawn side by side
   as three 860×880 canonical pages (`x = 0, 860, 1720`, equivalent to
-  `x = 0, 3440, 6880` painted px), clipped to the same `'2'` cells, 96×64 px
-  per cell in source space. Initial zoom `3.0` CSS px per canonical px, so
-  the painted details are larger and sharper.
+  `x = 0, 3440, 6880` painted px), masked by the same soft explored mask
+  (opaque `'2'` cells plus a 6 canonical px outward fade), 96×64 px per cell
+  in source space. Initial zoom `3.0` CSS px per canonical px, so the painted
+  details are larger and sharper.
 - The player marker uses `state.map_marker_clamped` (fallback `map_pos`):
   grid px `(x*24, y*16)`, painted px `(x*96, y*64)`, and is rendered with
   `s_player_map_ic` extracted from `data.win`. A spinning ring from

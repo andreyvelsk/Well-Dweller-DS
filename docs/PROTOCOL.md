@@ -121,8 +121,12 @@ always included; identical periodic snapshots do not change `rev`.
 Rendering-relevant rules (verified against the in-game map; kept here for the
 future map page):
 
-- The game draws cell `(col,row)` only when `mask[row*106 + col] === '2'`.
-  `'1'` is a rim cell and is not drawn; `'0'` is hidden.
+- The game draws explored cells (`mask[row*106 + col] === '2'`) fully opaque.
+  Neighbouring map art just outside the explored boundary remains faintly
+  visible and fades out over roughly 6 canonical px (a soft edge), which the
+  companion reproduces with a feathered mask. `'1'` marks rim cells of the
+  explored region in the mask data and `'0'` is hidden; neither is drawn as a
+  full cell.
 - The map has 106 columns and up to 64 rows (6719 characters total; the last
   row has 41 cells).
 

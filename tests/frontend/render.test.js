@@ -6,76 +6,19 @@ import { GridLayer } from "../../page/js/render/grid-layer.js";
 import { drawPaintedMap } from "../../page/js/render/painted-layer.js";
 import { drawMarkers } from "../../page/js/render/marker-layer.js";
 import { MapRenderer } from "../../page/js/render/map-renderer.js";
+import { buildSoftMask, SoftMaskCache } from "../../page/js/render/soft-mask.js";
 import { GRID, PAINTED, STYLE, MARKER_SCALE } from "../../page/js/config.js";
 import { makeCanvasElement, makeCtx } from "./helpers.js";
 
-test("GridLayer: setSprite sizes canvas and marks dirty", (t) => {
-  const previousDocument = globalThis.document;
-  t.after(() => {
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  });
-  globalThis.document = { createElement: () => makeCanvasElement() };
-
+test("GridLayer: setSprite stores the sprite", (t) => {
   const layer = new GridLayer();
   assert.equal(layer.sprite, null);
-  assert.equal(layer.dirty, false);
-
   const sprite = { id: "sprite", width: 54, height: 35 };
   layer.setSprite(sprite);
   assert.equal(layer.sprite, sprite);
-  assert.equal(layer.canvas.width, 54);
-  assert.equal(layer.canvas.height, 35);
-  assert.equal(layer.dirty, true);
 });
 
-test("GridLayer: rebuild copies only mask '2' cells with edge clipping", (t) => {
-  const previousDocument = globalThis.document;
-  t.after(() => {
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  });
-  globalThis.document = { createElement: () => makeCanvasElement() };
-
-  const layer = new GridLayer();
-  const sprite = { id: "sprite", width: 54, height: 35 };
-  layer.setSprite(sprite);
-  const ctx = layer.ctx;
-
-  // 2 columns: row0 "12", row1 "02" -> drawn cells at (1,0) and (1,1).
-  layer.rebuild("1202", 2);
-  assert.equal(layer.dirty, false);
-  assert.deepEqual(ctx.callsOf("clearRect"), [["clearRect", 0, 0, 54, 35]]);
-  const draws = ctx.callsOf("drawImage");
-  assert.deepEqual(draws, [
-    ["drawImage", sprite, 27, 3, 24, 16, 27, 3, 24, 16],
-    ["drawImage", sprite, 27, 19, 24, 16, 27, 19, 24, 16],
-  ]);
-
-  // Edge clipping when sprite is smaller than the nominal cell grid.
-  const smallSprite = { id: "small", width: 20, height: 20 };
-  layer.setSprite(smallSprite);
-  const smallCtx = layer.ctx;
-  smallCtx.calls.length = 0;
-  layer.rebuild("2", 1);
-  assert.deepEqual(smallCtx.callsOf("drawImage"), [
-    ["drawImage", smallSprite, 3, 3, 17, 16, 3, 3, 17, 16],
-  ]);
-
-  // Null mask / missing sprite still clears the dirty flag.
-  layer.dirty = true;
-  layer.rebuild(null, 2);
-  assert.equal(layer.dirty, false);
-});
-
-test("GridLayer: draw clips to visible sprite region and skips when offscreen", (t) => {
-  const previousDocument = globalThis.document;
-  t.after(() => {
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  });
-  globalThis.document = { createElement: () => makeCanvasElement() };
-
+test("GridLayer: draw covers the visible sprite region and skips offscreen", (t) => {
   const layer = new GridLayer();
   const sprite = { id: "sprite", width: 100, height: 80 };
   layer.setSprite(sprite);
@@ -85,36 +28,32 @@ test("GridLayer: draw clips to visible sprite region and skips when offscreen", 
   camera.y = 0;
 
   layer.draw(out, {
-    mask: "2",
-    cols: 1,
     camera,
     viewW: 100,
     viewH: 80,
     zoom: 1,
   });
-  assert.equal(layer.dirty, false);
   assert.equal(out.imageSmoothingEnabled, true);
   assert.equal(out.imageSmoothingQuality, "high");
   assert.deepEqual(out.callsOf("drawImage"), [
-    ["drawImage", layer.canvas, 0, 0, 50, 40, 0, 0, 50, 40],
+    ["drawImage", sprite, 0, 0, 50, 40, 0, 0, 50, 40],
   ]);
 
   // Camera far outside the map: nothing to draw.
   const off = makeCtx();
   camera.x = 10000;
   camera.y = 10000;
-  layer.draw(off, { mask: "2", cols: 1, camera, viewW: 100, viewH: 80, zoom: 1 });
+  layer.draw(off, { camera, viewW: 100, viewH: 80, zoom: 1 });
   assert.deepEqual(off.callsOf("drawImage"), []);
 
   // No sprite: no-op.
   const empty = new GridLayer();
   const emptyOut = makeCtx();
-  empty.draw(emptyOut, { mask: "2", cols: 1, camera, viewW: 100, viewH: 80, zoom: 1 });
+  empty.draw(emptyOut, { camera, viewW: 100, viewH: 80, zoom: 1 });
   assert.deepEqual(emptyOut.calls, []);
 });
 
-test("drawPaintedMap: clips to drawn cells and draws visible pages", () => {
-  const mask = "020"; // col1 drawn in row 0, cols = 3
+test("drawPaintedMap: draws visible pages without a hard cell clip", () => {
   const pages = [
     { name: "s_map_zoom", x: 0, img: { id: "p0" } },
     { name: "s_map_zoom2", x: 3440, img: { id: "p1" } },
@@ -126,8 +65,6 @@ test("drawPaintedMap: clips to drawn cells and draws visible pages", () => {
   camera.y = 0;
 
   drawPaintedMap(ctx, {
-    mask,
-    cols: 3,
     paintedPages: pages,
     camera,
     viewW: 100,
@@ -135,13 +72,7 @@ test("drawPaintedMap: clips to drawn cells and draws visible pages", () => {
     zoom: 1,
   });
 
-  assert.equal(ctx.callsOf("save").length, 1);
-  assert.equal(ctx.callsOf("restore").length, 1);
-  assert.equal(ctx.callsOf("clip").length, 1);
-  assert.equal(ctx.callsOf("beginPath").length, 1);
-  assert.deepEqual(ctx.callsOf("rect"), [
-    ["rect", GRID.cellW, 0, GRID.cellW, GRID.cellH],
-  ]);
+  assert.equal(ctx.callsOf("clip").length, 0);
   assert.equal(ctx.imageSmoothingEnabled, true);
   assert.equal(ctx.imageSmoothingQuality, "high");
   const pageW = PAINTED.pageW / PAINTED.scale;
@@ -162,8 +93,6 @@ test("drawPaintedMap: selects page near camera and skips other pages", () => {
   camera.x = 2000;
   camera.y = 100;
   drawPaintedMap(ctx, {
-    mask: "0".repeat(200),
-    cols: 106,
     paintedPages: pages,
     camera,
     viewW: 100,
@@ -177,7 +106,7 @@ test("drawPaintedMap: selects page near camera and skips other pages", () => {
   ]);
 });
 
-test("drawPaintedMap: no-op for missing mask or wrong page count", () => {
+test("drawPaintedMap: no-op for wrong page count", () => {
   const ctx = makeCtx();
   const camera = new Camera(1);
   const pages = [
@@ -186,17 +115,6 @@ test("drawPaintedMap: no-op for missing mask or wrong page count", () => {
     { name: "p2", x: 6880, img: {} },
   ];
   drawPaintedMap(ctx, {
-    mask: null,
-    cols: 3,
-    paintedPages: pages,
-    camera,
-    viewW: 100,
-    viewH: 80,
-    zoom: 1,
-  });
-  drawPaintedMap(ctx, {
-    mask: "2",
-    cols: 1,
     paintedPages: pages.slice(0, 2),
     camera,
     viewW: 100,
@@ -204,6 +122,65 @@ test("drawPaintedMap: no-op for missing mask or wrong page count", () => {
     zoom: 1,
   });
   assert.deepEqual(ctx.calls, []);
+});
+
+function withFakeDocument(t) {
+  const previousDocument = globalThis.document;
+  const canvases = [];
+  globalThis.document = {
+    createElement() {
+      const c = makeCanvasElement();
+      canvases.push(c);
+      return c;
+    },
+  };
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  return canvases;
+}
+
+test("buildSoftMask: explored cells are opaque and neighbours fade outward", (t) => {
+  const canvases = withFakeDocument(t);
+  // 2 columns: row0 "12", row1 "02" -> explored cells at (1,0) and (1,1).
+  const opts = { width: 54, height: 35, offsetX: 3, offsetY: 3, feather: 6, edgeAlpha: 0.5 };
+  const out = buildSoftMask("1202", 2, opts);
+  assert.equal(canvases.length, 1);
+  assert.equal(out, canvases[0]);
+  const img = out.ctx.lastImageData;
+  const alphaAt = (x, y) => img.data[(y * opts.width + x) * 4 + 3];
+
+  // Explored cell core is opaque; the rim cell fades with distance from its
+  // explored neighbour and is fully transparent past the feather distance.
+  assert.equal(alphaAt(30, 10), 255);
+  assert.equal(alphaAt(30, 22), 255);
+  const nearEdge = alphaAt(26, 10); // 1 px left of the explored edge at x=27
+  const farther = alphaAt(23, 10);  // 4 px left
+  const beyond = alphaAt(20, 10);   // 7 px left, past the 6 px feather
+  assert.ok(nearEdge > farther && farther > 0);
+  assert.ok(nearEdge <= 128);
+  assert.equal(beyond, 0);
+
+  // No explored cells: the whole mask stays transparent.
+  const empty = buildSoftMask("0000", 2, opts);
+  assert.equal(empty.ctx.lastImageData.data[3], 0);
+});
+
+test("SoftMaskCache: reuses canvas until mask/style inputs change", (t) => {
+  const calls = [];
+  const cache = new SoftMaskCache((mask, cols, opts) => {
+    const canvas = { id: calls.length, mask, cols, opts };
+    calls.push(canvas);
+    return canvas;
+  });
+  const opts = { width: 100, height: 80, offsetX: 0, offsetY: 0, feather: 3.5 };
+  const a = cache.get("2", 1, opts);
+  assert.equal(cache.get("2", 1, opts), a);
+  const b = cache.get("22", 2, opts);
+  assert.notEqual(b, a);
+  const c = cache.get("22", 2, { ...opts, offsetX: 3, offsetY: 3 });
+  assert.notEqual(c, b);
 });
 
 test("drawMarkers: draws grid markers with sprite meta and fallback dots", () => {
@@ -352,6 +329,9 @@ test("drawMarkers: skips offscreen, invalid and missing entries", () => {
 });
 
 function installWindow(t, values) {
+  if (values.document && !values.document.createElement) {
+    values.document.createElement = () => makeCanvasElement();
+  }
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
   t.after(() => {
@@ -459,9 +439,18 @@ test("MapRenderer: render clears, clamps camera and dispatches grid layer", (t) 
   assert.equal(opts.viewW, 400);
   assert.equal(opts.viewH, 300);
   assert.equal(opts.zoom, camera.zoom);
-  // Marker drawing happens after grid restore (fallback dot).
-  assert.equal(ctx.callsOf("save").length, 2);
-  assert.equal(ctx.callsOf("restore").length, 2);
+  // After the map layer the soft mask is applied with destination-in; then
+  // the camera transform is restored and markers are drawn (fallback dot).
+  const composite = ctx.callsOf("drawImage");
+  assert.equal(composite.length, 1);
+  assert.equal(composite[0][1].width, 2580);
+  assert.equal(composite[0][1].height, 900);
+  assert.equal(composite[0][2], 0);
+  assert.equal(composite[0][3], 0);
+  assert.equal(composite[0][4], 2580);
+  assert.equal(composite[0][5], 900);
+  assert.equal(ctx.callsOf("save").length, 3);
+  assert.equal(ctx.callsOf("restore").length, 3);
   assert.equal(ctx.callsOf("arc").length, 1);
 });
 
@@ -524,9 +513,12 @@ test("MapRenderer: render dispatches painted layer and early-returns without map
   });
   assert.equal(gridDraws, 0);
   const draws = ctx.callsOf("drawImage");
-  assert.ok(draws.length >= 1);
+  assert.ok(draws.length >= 2);
   assert.equal(draws[0][1], pages[0].img);
-  assert.equal(ctx.callsOf("clip").length, 1);
+  assert.equal(ctx.callsOf("clip").length, 0);
+  // The last drawImage is the soft mask composited over the painted pages.
+  assert.equal(draws[draws.length - 1][1].width, 2580);
+  assert.equal(draws[draws.length - 1][1].height, 900);
 
   // Not ready -> no map drawing.
   const before = ctx.callsOf("drawImage").length;

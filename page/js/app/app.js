@@ -324,7 +324,6 @@ export class App {
     if (mask === this.mapMask) return;
     this.mapMask = mask;
     this.mapBBox = computeMapBBox(mask, this.cols);
-    this.gridLayer.markDirty();
     this.maybeInitialCenter(true);
     this.requestRender();
   }

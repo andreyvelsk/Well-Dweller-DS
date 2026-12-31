@@ -36,6 +36,8 @@ export const MIN_ZOOM = Object.freeze({ grid: 0.08, painted: 0.15 });
 export const MAX_ZOOM = Object.freeze({ grid: 4.5, painted: 4.5 });
 
 export const MARKER_SCALE = 0.25; // marker sprite px -> canonical px
+export const MAP_EDGE_FEATHER = 6; // canonical px soft fade outside explored cells
+export const MAP_EDGE_ALPHA = 0.55; // alpha at the explored edge, fading to 0
 export const STYLE_STORAGE_KEY = "wd_map_style";
 export const DATA_WIN_URL = "/game/data.win";
 

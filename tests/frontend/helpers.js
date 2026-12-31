@@ -69,6 +69,8 @@ export function makeCtx() {
     calls,
     fillStyle: "",
     strokeStyle: "",
+    filter: "none",
+    globalCompositeOperation: "source-over",
     lineWidth: 1,
     imageSmoothingEnabled: false,
     imageSmoothingQuality: "low",
@@ -89,6 +91,16 @@ export function makeCtx() {
     },
     clearRect(...args) {
       calls.push(["clearRect", ...args]);
+    },
+    fillRect(...args) {
+      calls.push(["fillRect", ...args]);
+    },
+    createImageData(width, height) {
+      return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+    },
+    putImageData(img, x, y) {
+      this.lastImageData = img;
+      calls.push(["putImageData", img.width, img.height, x, y]);
     },
     drawImage(...args) {
       calls.push(["drawImage", ...args]);

@@ -47,7 +47,7 @@ body.snapping #playerMarker { transition: none; }
   height: 71px;
   margin: -35.5px 0 0 -36px;
   background: var(--player-ring, none) center / contain no-repeat;
-  animation: playerMarkerSpin 4.4s linear infinite;
+  animation: playerMarkerSpin 6s linear infinite;
 }
 
 #playerMarker::after {

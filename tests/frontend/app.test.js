@@ -161,14 +161,11 @@ test("App: handleMap validates masks, computes bbox and avoids redundant renders
     x1: 4 * 24,
     y1: 2 * 16,
   });
-  assert.equal(app.gridLayer.dirty, true);
   assert.equal(queue.length, 1);
   flushFrame();
   assert.equal(app.renderQueued, false);
 
-  app.gridLayer.dirty = false;
   app.handleMap({ mask, len: 8, cols: 4 });
-  assert.equal(app.gridLayer.dirty, false);
   assert.equal(queue.length, 0);
 
   // Missing cols keeps the previous column count.
