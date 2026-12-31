@@ -261,7 +261,11 @@
     var mapMask = null;
     var mapBBox = null;
     var markerItems = [];
+    var markerItemsJson = "";
     var state = null;
+    var backendInfo = null;
+    var backendInfoJson = "";
+    var backendInfoAt = 0;
 
     var camera = {
       x: WORLD_W / 2,
@@ -462,8 +466,23 @@
         emptyTitleEl.textContent = "Loading map…";
         emptySubEl.textContent = style === "painted" ? "Loading painted map pages…" : "";
       } else {
-        emptyTitleEl.textContent = "Waiting for the game…";
-        emptySubEl.textContent = "Launch Well Dweller with this companion enabled.";
+        var status = backendInfo && backendInfo.status;
+        var caps = backendInfo && backendInfo.capabilities;
+        var waited = backendInfoAt ? (Date.now() - backendInfoAt) : 0;
+        if (status === "loading_save") {
+          emptyTitleEl.textContent = "Loading save…";
+          emptySubEl.textContent = "Finish loading a save in Well Dweller.";
+        } else if (status === "searching_map" || (caps && caps.state && !caps.map)) {
+          emptyTitleEl.textContent = "Searching for map data…";
+          emptySubEl.textContent = waited > 10000
+            ? "No live map found. If the game was recently updated, update this companion package."
+            : "Reading live explored cells from the game.";
+        } else {
+          emptyTitleEl.textContent = "Waiting for the game…";
+          emptySubEl.textContent = waited > 25000
+            ? "Still waiting. If the game was recently updated, update this companion package."
+            : "Launch Well Dweller with this companion enabled.";
+        }
       }
     }
 
@@ -776,7 +795,11 @@
     function handleMap(m) {
       if (!m || typeof m.mask !== "string") return;
       var mask = m.mask;
-      if (mask.length !== MAP_LEN && mask.length !== m.len) return;
+      var expectedLen = (typeof m.len === "number" && m.len > 0) ? m.len : MAP_LEN;
+      if (mask.length !== expectedLen) return;
+      if (typeof m.cols === "number" && m.cols > 0) COLS = m.cols;
+      MAP_LEN = mask.length;
+      if (mask === mapMask) return;
       mapMask = mask;
       mapBBox = computeMapBBox(mask);
       maskDirty = true;
@@ -786,8 +809,21 @@
 
     function handleMarkers(msg) {
       var list = Array.isArray(msg.items) ? msg.items : (Array.isArray(msg.markers) ? msg.markers : []);
+      var json = JSON.stringify(list);
+      if (json === markerItemsJson) return;
+      markerItemsJson = json;
       markerItems = list;
       requestRender();
+    }
+
+    function handleHello(info) {
+      var json = JSON.stringify(info);
+      if (json !== backendInfoJson) {
+        backendInfoJson = json;
+        backendInfoAt = Date.now();
+      }
+      backendInfo = info;
+      updateEmpty();
     }
 
     function handleState(st) {
@@ -954,7 +990,8 @@
       var obj;
       try { obj = JSON.parse(line); } catch (_) { return; }
       if (!obj || typeof obj !== "object") return;
-      if (obj.type === "state") handleState(obj);
+      if (obj.type === "hello") handleHello(obj);
+      else if (obj.type === "state") handleState(obj);
       else if (obj.type === "map") handleMap(obj.map);
       else if (obj.type === "markers") handleMarkers(obj);
     });
@@ -967,6 +1004,7 @@
     updateStyleButton();
     updateFollowButton();
     updateEmpty();
+    setInterval(updateEmpty, 1000);
     resizeCanvas();
     requestRender();
   })();

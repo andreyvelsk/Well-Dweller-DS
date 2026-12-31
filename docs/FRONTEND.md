@@ -49,7 +49,10 @@ per cell) with a center point and zoom. Both modes share it:
   and snapping camera changes.
 
 The waiting/loading overlay is only shown until the map and style artwork are
-available; there is no connection status display.
+available; there is no connection status badge. It uses `hello.status` for
+`Loading save…` / `Searching for map data…` wording and, after a delay without
+live map data, a short hint to update the companion if the game was updated.
+There is no debug HUD and no `window.__wd`.
 
 ## Preview and test
 
@@ -67,8 +70,8 @@ full game restart.
 
 ## Package rules
 
-- Frontend files live in `page/`; `page/assets/` contains the map and marker
-  sprites from the probe companion.
+- Frontend files live in `page/`; `page/assets/` contains the bundled map and
+  marker sprites.
 - The only other runtime payload is `game/WINMM.dll` (`companion.json`
   `install.files`).
 - `tools/pack.py` packs `companion.json`, `page/` and `game/` into the

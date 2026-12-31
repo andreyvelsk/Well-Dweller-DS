@@ -15,7 +15,43 @@ string via `droiddeck.onMessage(fn)`.
 - Messages are produced by `native/well_dweller_proxy.c`; field-level details of
   the memory reading are in [`native/README.md`](../native/README.md).
 
-There are three message types: `state`, `map`, `markers`.
+There are four message types: `hello`, `state`, `map`, `markers`.
+
+## `hello`
+
+Identity and capability snapshot sent right after the token, again whenever
+the backend state changes or `map`/`markers` are (re)discovered, and as part
+of the backend's periodic snapshot refresh (~5 s, same content).
+
+```json
+{"type":"hello","dll":"0.6.0","protocol":1,
+ "profile":"well-dweller-1.0-2026.09.30",
+ "profile_name":"Well Dweller 1.0 (v. 9.30.2026)",
+ "game_version":"1.0","game_build":"9.30.2026",
+ "profile_source":"fallback","profile_match":false,
+ "exe_sha256":"<64 hex chars or empty>","exe_size":12345678,
+ "status":"waiting_for_game",
+ "capabilities":{"state":false,"map":false,"markers":false}}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `dll` | string | Backend DLL version. |
+| `protocol` | integer | Wire protocol version (`1`). |
+| `profile` | string | Selected memory-layout profile id. |
+| `profile_name` | string | Human-readable profile name. |
+| `game_version`, `game_build` | string | Game version targeted by the profile. |
+| `profile_source` | string | `exact` when the executable SHA-256 matched a profile, otherwise `fallback`. |
+| `profile_match` | boolean | `true` only for an exact executable hash match. |
+| `exe_sha256`, `exe_size` | string, integer | Fingerprint of `WellDweller.exe` (useful in diagnostics when `profile_match` is false). |
+| `status` | string | One of `waiting_for_game`, `loading_save`, `searching_map`, `live_no_markers`, `live`. With markers disabled in the bundled profile the steady state is `live_no_markers`. |
+| `capabilities.state` | boolean | Globals anchor is known and `state` lines are being produced. |
+| `capabilities.map` | boolean | Live `map_full` mask is available. |
+| `capabilities.markers` | boolean | Live marker table is available (disabled in the bundled safe profile). |
+
+The page treats `hello` as an informational snapshot. A `fallback` profile is
+normal for builds shipped before the executable hash was recorded; after a
+while without live data the page shows a hint to update the companion.
 
 ## `state`
 
@@ -58,12 +94,13 @@ Geometry used by `state`:
 
 ## `map`
 
-Sent on first read of the live `map_full` string and whenever the 6719-byte
-mask changes. The full mask is always included.
+Sent on first read of the live `map_full` string, whenever the mask changes,
+on reconnect, and in the periodic snapshot refresh (~5 s). The full mask is
+always included; identical periodic snapshots do not change `rev`.
 
 ```json
 {"type":"map","map":{
- "len":6719,"rev":2,"nz":77,
+ "len":6719,"cols":106,"rev":2,"nz":77,
  "hash":"4c829feb8bc05e7f",
  "desc":"0x1b4840e0",
  "slots":["0x121bdf0","0x1bc70cd0","0x1f478e10"],
@@ -72,7 +109,8 @@ mask changes. The full mask is always included.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `len` | integer | Length of `mask`; always 6719. |
+| `len` | integer | Length of `mask` (from the active profile; 6719 for build 1.0). |
+| `cols` | integer | Grid columns used to index `mask` (106 for build 1.0). |
 | `rev` | integer | Monotonic revision; increases on mask changes (and may increase when the live object is re-adopted without a mask change — compare the mask itself). |
 | `nz` | integer | Number of non-`0` characters in the mask (diagnostic). |
 | `hash` | string | 16-hex FNV-1a 64 hash of the mask in the DLL (diagnostic; not the MD5 of the save). |
@@ -90,9 +128,10 @@ future map page):
 
 ## `markers`
 
-Sent on first read of the live `_map_mark_wrapper` table and whenever the
-complete list changes (marker added, removed or edited in the in-game map).
-Read from live game memory, not the save file.
+Sent on first read of the live `_map_mark_wrapper` table, whenever the
+complete list changes (marker added, removed or edited in the in-game map),
+and in the periodic snapshot refresh (~5 s). Identical refreshes keep the same
+`rev`. Read from live game memory, not the save file.
 
 ```json
 {"type":"markers","rev":1,"count":5,"items":[
@@ -150,10 +189,11 @@ to the visible area (reference max scale: 2.0 grid, 0.75 painted).
 
 - The backend reconnects every 500 ms if the listener is absent or the
   connection closes.
+- Every connection starts with the token, then `hello`.
 - `state` lines continue on every connection once the anchor is known.
-- `map` and `markers` are sent on first discovery and on change. After a
-  page/WebView reload while the game keeps running, they are not re-sent until
-  the next change; restarting the game delivers them again. Treat a missing
-  initial `map`/`markers` after reload as a known backend limitation.
+- Cached `hello`/`map`/`markers` snapshots are re-sent on reconnect and
+  refreshed every ~5 seconds on the existing connection, so a page/WebView
+  reload recovers without a game restart (and without waiting for a new TCP
+  connection, which DroidDeck keeps open across page reloads).
 - Page-to-game commands are currently ignored by the backend (and the package
   requests no `commands` permission).

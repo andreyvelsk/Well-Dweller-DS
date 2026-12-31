@@ -5,20 +5,26 @@ companion. It is an x86-64 Windows PE proxy DLL placed in the game folder by
 the package (`install.files`) and loaded through `WINEDLLOVERRIDES=winmm=n,b`
 (`install.env`).
 
-It implements the six `WINMM.dll` functions imported by `WellDweller.exe`, and
-in a worker thread reads the live game state from the game process's memory and
-streams newline-delimited JSON to DroidDeck's listening link.
+On `DLL_PROCESS_ATTACH` it starts a worker thread that selects a memory-layout
+profile for the running game executable, reads live state from the game
+process's memory, and streams newline-delimited JSON to DroidDeck's listening
+link.
 
 Tested game build: **Well Dweller 1.0 (v. 9.30.2026)**, Windows build under
-Wine/Proton. Memory offsets and signatures are build-specific; see
-[Compatibility and limitations](#compatibility-and-limitations).
+Wine/Proton. Memory offsets, signatures and field IDs are build-specific and
+live in profiles under `native/profiles/`; see
+[Profiles and game updates](#profiles-and-game-updates).
 
 ## Files
 
 | Path | Purpose |
 | --- | --- |
 | `native/well_dweller_proxy.c` | Complete backend source (single C file, no dependencies beyond Win32/Winsock2). |
-| `native/build.sh` | Cross-compiles `WINMM.dll` and copies it to `game/WINMM.dll`. |
+| `native/winmm_stubs.c` | Stub exports for the rest of the WinMM API so the DLL still loads if an updated game imports another entry point. |
+| `native/profiles/*.json` | Per-game-build memory layout profiles. |
+| `native/gen_profiles.py` | Validates `profiles/*.json` and generates `wd_profiles.h`. |
+| `native/wd_profiles.h` | Generated C table of embedded profiles (committed for direct compilation). |
+| `native/build.sh` | Generates profiles, cross-compiles `WINMM.dll` and copies it to `game/WINMM.dll`. |
 | `native/WINMM.dll` | Local build output (git-ignored). |
 | `game/WINMM.dll` | Package payload installed next to `WellDweller.exe`. Built from the source above. |
 | `docs/PROTOCOL.md` | Wire protocol emitted by the DLL and consumed by the page. |
@@ -30,6 +36,7 @@ Wine/Proton. Memory offsets and signatures are build-specific; see
 - `mingw-w64` cross-compiler for x86-64 Windows.
   - macOS (Homebrew): `brew install mingw-w64`
   - Debian/Ubuntu: `sudo apt install gcc-mingw-w64-x86-64`
+- Python 3 (standard library only) to generate `wd_profiles.h`.
 - A POSIX shell (`sh`).
 
 ### Build command
@@ -41,23 +48,25 @@ sh native/build.sh
 ```
 
 The script uses `x86_64-w64-mingw32-gcc` by default (override with
-`MINGW_CC=/path/to/compiler`) and runs:
+`MINGW_CC=/path/to/compiler`), runs `python3 gen_profiles.py`, and compiles:
 
 ```sh
 x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -static-libgcc \
-  -o native/WINMM.dll native/well_dweller_proxy.c -lws2_32
+  -Wl,--no-insert-timestamp \
+  -o native/WINMM.dll native/well_dweller_proxy.c native/winmm_stubs.c -lws2_32
 cp -f native/WINMM.dll game/WINMM.dll
 ```
 
 Output:
 
+- `native/wd_profiles.h` — regenerated embedded profile table.
 - `native/WINMM.dll` — build artifact (ignored by git).
 - `game/WINMM.dll` — the file packed into the `.ddcompanion` archive.
 
 `game/WINMM.dll` is committed so the package can be packed without a local
-toolchain. After changing the C source, rebuild and commit the updated
-`game/WINMM.dll`. Rebuilding is deterministic for the same compiler/toolchain;
-verify on a real game run if you change the source.
+toolchain. After changing the C source or a profile, rebuild and commit the
+updated `game/WINMM.dll` (and `native/wd_profiles.h`). Verify on a real game
+run if you change the source or a profile.
 
 ## How the package loads it
 
@@ -98,8 +107,8 @@ environment.
 
 ### WinMM exports
 
-`WellDweller.exe` imports only six functions from `WINMM.dll`; all six are
-implemented:
+`WellDweller.exe` imports six functions from `WINMM.dll`; all six have real
+implementations:
 
 | Export | Behaviour |
 | --- | --- |
@@ -108,52 +117,89 @@ implemented:
 | `timeBeginPeriod` / `timeEndPeriod` | No-ops returning success. |
 | `joyGetPos` / `joyGetPosEx` | Return `JOYERR_UNPLUGGED` (167). |
 
-Only the joystick exports are stubs; the game's normal timing calls work.
-Physical winmm joysticks were not tested (DroidDeck's virtual input works
-through its own path). Forwarding to the real `winmm` is possible if needed.
+`winmm_stubs.c` additionally exports the documented WinMM entry points not
+implemented by the proxy. They keep the DLL loadable if an update imports an
+additional WinMM function and return failure/error values rather than false
+success (`MMRESULT`/`MCIERROR` functions return an error code, `BOOL` and
+handle/pointer functions return 0). The six functions above remain functional.
+If a future build depends on a newly imported WinMM API for real behaviour,
+replace that stub with a real implementation or forwarder.
+
+The proxy only loads because the game imports `WINMM.dll`. If a future game
+build stops importing it, the package needs another load mechanism.
+
+### Build fingerprint and profiles
+
+At worker startup the DLL computes the SHA-256 and size of the main module
+(`WellDweller.exe`) and selects an embedded profile:
+
+1. exact match on `match.exe_sha256` (and `match.exe_size` if non-zero);
+2. otherwise the profile with `match.default: true` (fallback);
+3. otherwise the first profile.
+
+The chosen profile and the actual executable hash/size are written to the log
+and reported in the `hello` message (`profile`, `profile_source`,
+`profile_match`, `exe_sha256`, `exe_size`). A `fallback` selection is normal
+for the initial profile (its hash was not recorded). When updating the
+companion for a new game build, add a profile with the new executable hash.
 
 ### Network channel
 
-- On `DLL_PROCESS_ATTACH`, `DllMain` starts a worker thread (`CreateThread`).
+- On `DLL_PROCESS_ATTACH`, `DllMain` starts the worker thread (`CreateThread`).
 - The worker reads `DROIDDECK_COMPANION_PORT` (default `27341`) and
   `DROIDDECK_COMPANION_TOKEN`.
 - It connects to `127.0.0.1:<port>` over TCP, retrying every 500 ms while
   DroidDeck is not listening or after a disconnect.
-- The first line sent on every connection is the token
+- The first line on every connection is the token
   (`DROIDDECK_COMPANION_TOKEN` + `\n`). If the token environment variable is
   missing, the DLL closes the connection instead of talking unauthenticated.
+- Immediately after the token the DLL sends `hello`: DLL/protocol version,
+  selected profile, executable fingerprint, current status
+  (`waiting_for_game`, `loading_save`, `searching_map`, `live_no_markers`,
+  `live`) and `capabilities` (`state`, `map`, `markers`). `hello` is re-sent
+  whenever that capability/status state changes.
+- On reconnect the cached `map` line is re-sent immediately and `markers` are
+  re-sent on the next poll. Because DroidDeck keeps the game TCP link open
+  across a WebView reload, the worker also refreshes the complete cached
+  `hello`/`map`/`markers` snapshots every ~5 seconds; unchanged `map`/`markers`
+  snapshots are idempotent (`markers.rev` increases only when content
+  changes). A reloaded page therefore recovers without a game restart or a
+  new TCP connection. `state` continues at ~5 Hz.
 - Incoming lines are read only to detect a closed connection; page commands
   are currently ignored. This is why the package requests no `commands`
   permission.
 - TCP_NODELAY is set, and each JSON message is sent as one line terminated by
   `\n`. Send timeout is 1 second.
+- Logs never contain the token value (only `present`/`MISSING` and length).
 
 ### Memory reading
 
-All addresses below are for Well Dweller 1.0 (v. 9.30.2026) and are read with
-`ReadProcessMemory` from inside the game process:
+All layout constants come from the selected profile. For the bundled
+`well-dweller-1.0-2026.09.30` profile (Well Dweller 1.0, v. 9.30.2026):
 
-- **Player position**: doubles at `0x5ef5e8` (x) and `0x5ef5f8` (y), with
-  filtered (`player`) and raw (`raw_player`) values. Zero/non-finite spikes are
-  filtered out of `player`.
-- **Live globals block**: located by a packed-constant signature (anchor `A`),
-  because the block can move between launches. Relative offsets:
+- **Player position**: profile `player` locator (`base: absolute` or `image`,
+  plus `x`/`y` addresses). Doubles are read from x and y; zero/non-finite
+  spikes are filtered out of `player`, `raw_player` keeps the unfiltered pair.
+- **Live globals block**: located by the profile signature and checked against
+  its anchor checks, because the block can move between launches. Offsets
+  relative to anchor `A` for build 1.0:
   - `A - 0x1f0` — `currency` (double)
   - `A - 0x40` — `gametime` (double)
   - `A - 0x10` — `saved_room` (RValue string)
   - `A + 0x40` / `A + 0x50` — room map origin `cur_y` / `cur_x`
   - `A + 0x70` / `A + 0x80` — clamped map marker `zoom_y` / `zoom_x`
-- **`map_full`**: live YYString of length 6719 (`0` hidden, `1` rim, `2` drawn
-  cell), found by scanning committed RW memory below `0x60000000`. Among
-  candidates of length 6719 with bytes in `0 1 2`, the reader prefers the live
-  string (max non-zero cells; tie-break by refcount and lowest descriptor). It
-  polls the RValue slots that point at the string's descriptor and increments
-  `rev` whenever the 6719-byte mask changes.
+- **`map_full`**: live YYString with length `map.len` (6719 for build 1.0,
+  `map` mask bytes `0` hidden, `1` rim, `2` drawn cell), found by scanning
+  memory for the length descriptor. Among candidates the reader prefers the
+  live string (max non-zero cells; tie-break by refcount and lowest
+  descriptor). It polls the RValue slots that point at the string's descriptor
+  and increments `rev` whenever the mask changes. Profile `map.columns` (106
+  for build 1.0) is sent as `cols` in the `map` message.
 - **`_map_mark_wrapper`**: live hash table, located by allocator header magic
-  `0xdeadc0de` plus size and a non-zero owner pointer; table data starts at
-  `magic + 0x28`. The reader walks buckets, decodes each marker struct from its
-  0x200-byte field hash table (GameMaker field-name IDs), and emits the full
-  marker list on first read and whenever any field changes.
+  from the profile (`markers.table_magic`, with `owner_offset` and
+  `data_offset`). The reader walks buckets, decodes each marker struct from
+  its 0x200-byte field hash table using the profile's `markers.field_ids`,
+  and emits the full marker list on first read and whenever any field changes.
 
 Readiness and rescans:
 
@@ -165,10 +211,19 @@ Readiness and rescans:
   live string when it appears.
 - The map object and marker table are re-discovered if their slots/table become
   invalid (for example, after a room transition or reload).
-- Scanning is limited to low RW memory (`< 0x60000000`). Under FEX, a full RW
-  scan took ~19 seconds and blocked the thread, so the low scan is intentional.
-  If a future game build moves these objects above `0x60000000`, raise
-  `LOW_LIMIT` or move a full scan to a separate low-frequency path.
+
+### Scan ranges and address checks
+
+- Pointer validation accepts the full user-mode range instead of a fixed
+  `< 0x70000000` cap.
+- Scans first use the profile's `map.fast_scan_limit` (low memory,
+  `0x60000000` for build 1.0) to keep latency low under FEX. If a structure is
+  not found there, the worker starts one background thread that scans the
+  remaining user-mode RW memory while the worker keeps streaming `state`.
+- If `map_full` is found above the fast range, the slot scan for its RValue
+  pointers also falls back to the full range.
+- A changed profile `map.fast_scan_limit` can tune the fast path; the full
+  fallback no longer requires hard-coded low/high caps.
 
 ### Logging
 
@@ -185,20 +240,70 @@ Inside a Proton prefix for Steam AppID `3699590` this is typically:
 ```
 
 If `LOCALAPPDATA` is missing, the log is written next to `WINMM.dll` as
-`wd_proxy.log`. The log records load/port/token presence, connection attempts,
-anchor discovery, game-ready state, map scans/verification/changes and marker
-changes. It never logs the token value (only `present`/`MISSING` and length).
+`wd_proxy.log`. The log records load/version, selected profile and executable
+SHA-256/size, connection attempts, anchor discovery, fast/full scan starts and
+results, game-ready state, map scans/verification/changes and marker changes.
+It never logs the token value.
+
+## Profiles and game updates
+
+A profile JSON contains everything that normally moves between game builds:
+
+- `id`, `display_name`, `game_version`, `game_build`;
+- `match`: `exe_sha256` (64 hex chars or `null`), `exe_size` (required with a
+  hash), `default` (fallback when no exact hash matches);
+- `player`: `base` (`absolute` or `image`), `x`, `y`;
+- `globals`: `signature_offset`, `signature_value`, `anchor_checks`,
+  `read_start`, `read_length`, and relative offsets for `currency`,
+  `gametime`, `saved_room`, `origin_x/y`, `clamped_x/y`;
+- `map`: `len`, `columns`, `fast_scan_limit`, `allow_full_scan` (false in the
+  bundled profile: stability over completeness — no background full-range
+  scans);
+- `markers`: `enabled` (false in the bundled profile), `table_magic`,
+  `owner_offset`, `data_offset`, `min_table_size`, `size_alignment`,
+  `max_table_size`, `max_entries`, `field_ids`.
+
+`native/gen_profiles.py` validates ranges and duplicates and generates
+`native/wd_profiles.h`. Run it directly with `--check` to validate profiles
+without writing.
+
+Typical update procedure after a game patch:
+
+1. Launch the updated game with the current companion and read
+   `profile: ...` plus `exe sha256=...` / `exe size=...` from the log (or the
+   `hello` message). The old profile will usually be selected as a fallback
+   and may fail to find data.
+2. Copy the closest profile JSON under `native/profiles/`, give it a new `id`,
+   update `game_version`/`game_build`, set `match.exe_sha256` and
+   `match.exe_size`, and make it `default: true` (only one profile may be
+   default). Pin or remove the old fallback flags as appropriate.
+3. Re-derive the changed constants (player locator, globals signature/offsets,
+   map length/columns, marker field IDs) and put them in the new JSON — no C
+   changes are needed if only these values changed.
+4. Run `sh native/build.sh`, verify the log shows `exact match`, test state,
+   map and markers, then commit the new JSON, `wd_profiles.h` and
+   `game/WINMM.dll` and bump the package version.
+5. For a GameMaker engine upgrade that changes RValue/GC/hash-table layouts
+   or allocator magic semantics, the parsing code in
+   `well_dweller_proxy.c` also needs updating; the profile still centralizes
+   the constants.
+
+While the game is running, the log and `hello.status`/`capabilities` make it
+clear which stage failed: `waiting_for_game` (anchor not found),
+`loading_save` (anchor found, save not ready), `searching_map` (game ready,
+map not found yet) or `live_no_markers` (map works, marker table not found).
 
 ## Protocol
 
-The DLL emits three line-delimited JSON message types:
+The DLL emits four line-delimited JSON message types:
 
-- `state` — every ~200 ms (5 Hz)
-- `map` — on first read and when the 6719-char mask changes (always the full mask)
-- `markers` — on first read and when the complete marker list changes
+- `hello` — on connect and when status/capabilities change
+- `state` — every ~200 ms (5 Hz) once the globals anchor is known
+- `map` — on first read, on mask change, and on reconnect
+- `markers` — on first read, on change, and after reconnect
 
 See [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) for field-level documentation and
-examples. The page must treat every `map` and `markers` message as a complete
+examples. The page treats every `map` and `markers` message as a complete
 state for that topic, never as a diff.
 
 ## Testing locally
@@ -213,9 +318,8 @@ python3 tools/preview.py .
 # open http://127.0.0.1:8765/
 ```
 
-The bundled page is currently a diagnostic placeholder; it should show
-`Connected`, `Opened cells: 42`, `Map markers: 2` and the synthetic player cell
-from the sample.
+The bundled page should show `Connected` and the synthetic map, player and
+markers from the sample.
 
 ### Device
 
@@ -227,40 +331,40 @@ droiddeckctl companion push . --app 3699590
 
 Then fully restart Well Dweller. Useful checks:
 
-- bottom-screen Companion panel shows the page and status `Connected`;
-- the log file (path above) shows `env: port=27341 token=present`, `connected
-  to 127.0.0.1:27341, token sent`, `globals anchor=...`, `game ready: ...`,
-  `map changed: ...` and `markers changed: ...`;
-- `droiddeckctl companion disable 3699590` removes `WINMM.dll` and the
-  launch env record (a game restart is required to unload it).
-
-To inspect the page's WebView with `chrome://inspect` (or
-`../../tools/cdp_eval.js` from the parent research workspace), the stub exposes
-`window.__wd` with `status`, `messages`, `types`, `state`, `map`, `markers`,
-`mapMaskOk`, `openedCells` and `markerCount`.
+- bottom-screen Companion panel shows the page and live map/player/markers;
+- the log file (path above) shows the selected profile and executable hash,
+  `env: port=27341 token=present`, `connected to 127.0.0.1:27341, token sent`,
+  anchor discovery, `game ready: ...`, map changes and marker changes;
+- `droiddeckctl companion disable 3699590` removes `WINMM.dll` and the launch
+  env record (a game restart is required to unload it).
 
 ## Compatibility and limitations
 
-- **Game version**: memory layout and field IDs target Well Dweller 1.0
-  (v. 9.30.2026). A game update can invalidate the player address, globals
-  signature or field IDs. Re-check the log (`globals anchor not found yet`,
-  `map_full not found yet`, missing markers) after any update.
+- **Game version**: the bundled profile targets Well Dweller 1.0
+  (v. 9.30.2026). Add a profile for a new build and rebuild `WINMM.dll` if the
+  player locator, globals signature/offsets, map length/columns or marker field
+  IDs change.
+- **Fallback profile**: a build without an exact `exe_sha256` uses the default
+  profile. Its `profile_match` is `false`; the page shows a delayed hint if no
+  live map appears.
+- **Markers**: disabled in the bundled profile for stability; `markers`
+  messages are not sent and `hello.capabilities.markers` is `false`. Set
+  `markers.enabled: true` in a profile only after verifying it on that build.
 - **No commands**: the DLL does not accept page commands yet; all incoming
   data is ignored.
-- **Reconnect behaviour**: `map` and `markers` are sent on first discovery and
-  on change. If the WebView/page reloads while the game is running, a new
-  connection is established, but `map`/`markers` are not re-sent until the next
-  change; `state` continues at 5 Hz. A fresh game launch always delivers the
-  current `map` and `markers`. Fixing this (re-sending cached `map` and
-  `markers` on reconnect) is a planned backend improvement.
+- **Reconnect behaviour**: cached `map` and `markers` are re-sent on reconnect;
+  `state` continues at 5 Hz. A page reload does not require restarting the
+  game.
 - **Input**: `joyGetPos`/`joyGetPosEx` are stubs. DroidDeck's virtual gamepad
   path works; a physical winmm joystick was not verified.
+- **Other WinMM APIs**: additional exports are zero-returning stubs for load
+  safety; they are not full WinMM implementations.
 - **Pause/menus**: `gametime` may not tick while paused or in menus; this is
   game behaviour, not a channel failure.
-- **First discovery latency**: map scan starts after the game reports ready
-  plus 1 second, and marker discovery retries every 2 seconds. Under FEX the
-  initial low-memory scan can take a moment; `state` lines start as soon as the
-  globals anchor is found.
+- **First discovery latency**: the fast map scan starts after the game reports
+  ready plus 1 second, and marker discovery retries every 2 seconds. If an
+  object is outside the fast range, a background full scan runs while `state`
+  lines continue.
 
 ## License / credits
 

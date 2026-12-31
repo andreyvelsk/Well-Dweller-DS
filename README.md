@@ -1,4 +1,4 @@
-# Well Dweller Map — DroidDeck companionf
+# Well Dweller Map — DroidDeck companion
 
 Bottom-screen companion package for **Well Dweller** (Steam AppID `3699590`) on
 DroidDeck dual-screen handhelds.
@@ -11,18 +11,21 @@ needed to rebuild and extend both sides.
 - **Package id:** `well-dweller-ds`
 - **Game:** Well Dweller, Steam AppID `3699590` (tested build: 1.0, v. 9.30.2026)
 - **Link:** `tcp://127.0.0.1:27341`, lines framing, token required
-- **Status:** backend and map page work with the real grid and painted map
-  artwork and marker sprites from the probe companion (`page/assets/`).
+- **Status:** backend and map page work with the bundled grid and painted map
+  artwork and marker sprites (`page/assets/`).
 
 ## What the companion shows
 
 The live explored map of Well Dweller in two modes (Cell/grid and Painted),
-with the player's position, the current cell and live in-game map markers.
+with the player's position and the current cell. The page also supports live
+in-game map markers when marker discovery is enabled in the active profile;
+the bundled safe profile keeps marker discovery disabled for stability.
 Both modes support pinch zoom and free panning of the whole map. A control
 toolbar provides map-mode switching and a single center/follow-player button
 (panning the map resets follow). Player and followed-map movement are smoothed;
 the page keeps a clean UI with no status indicator, debug overlays, counters or
-`window.__wd` diagnostics.
+`window.__wd` diagnostics. If the game build does not match the bundled
+profile, the waiting overlay shows a short hint to update the companion.
 
 ## Repository layout
 
@@ -38,6 +41,10 @@ the page keeps a clean UI with no status indicator, debug overlays, counters or
 │   └── sample.txt          synthetic protocol sample for desktop preview
 ├── native/
 │   ├── well_dweller_proxy.c  backend source (Win32 + Winsock2)
+│   ├── winmm_stubs.c       extra WinMM export stubs
+│   ├── profiles/           per-game-build memory layout profiles (JSON)
+│   ├── gen_profiles.py     generates wd_profiles.h from profiles/
+│   ├── wd_profiles.h       generated embedded profile table
 │   ├── build.sh            cross-compile script (mingw-w64)
 │   └── README.md           backend build + runtime documentation
 ├── docs/
@@ -63,49 +70,45 @@ the page keeps a clean UI with no status indicator, debug overlays, counters or
 4. Turning the package off removes the installed `WINMM.dll` and the launch
    environment entry; it does not modify the game's own files.
 
-Migration note: the earlier research probe package used id
-`well-dweller-probe` and the same port/DLL. Disable and remove that probe
-package before enabling `well-dweller-ds`, otherwise both packages write
-`WINMM.dll` and compete for the link.
-
 ## Backend
 
 The backend is the `WINMM.dll` proxy in `native/well_dweller_proxy.c`:
 
-- exports the six WinMM functions imported by `WellDweller.exe`;
-- finds the live globals block by signature, reads player coordinates, room
-  map origin, saved room, currency and the clamped map marker;
-- locates the live 6719-character `map_full` YYString and the live
-  `_map_mark_wrapper` marker hash table in the game process's memory;
-- connects to DroidDeck's listening link on `127.0.0.1:27341`, authenticates
-  with the `DROIDDECK_COMPANION_TOKEN` first line, and streams `state`, `map`
-  and `markers` JSON lines;
+- exports the six WinMM functions imported by `WellDweller.exe`, plus stubs
+  for the remaining common WinMM exports so an updated game that imports an
+  extra entry point still loads;
+- selects a memory-layout profile by the SHA-256 of `WellDweller.exe`
+  (falling back to the default profile and logging the actual hash);
+- finds the live globals block by profile signature, reads player coordinates,
+  room map origin, saved room, currency and the clamped map marker;
+- locates the live `map_full` YYString in the game process's memory, using
+  only the profile's fast scan range in the safe bundled profile (no
+  background full-range scans); marker discovery is implemented and
+  profile-gated but disabled in the bundled profile;
+- connects to DroidDeck's listening link on `127.0.0.1:27341`, sends the token
+  as the first line, then a `hello` capability snapshot and live `state`,
+  `map` and `markers` JSON lines (re-sending cached map/markers on reconnect);
 - logs to `%LOCALAPPDATA%\WellDweller\wd_proxy.log` inside the game's Wine
   prefix.
 
 ### Build the backend
 
 Requires `mingw-w64` (`brew install mingw-w64` on macOS; on Debian/Ubuntu
-`sudo apt install gcc-mingw-w64-x86-64`).
+`sudo apt install gcc-mingw-w64-x86-64`) and `python3` for profile generation.
 
 ```sh
 sh native/build.sh
 ```
 
-This compiles:
+This script regenerates `native/wd_profiles.h` from `native/profiles/*.json`
+and compiles `native/well_dweller_proxy.c` together with `native/winmm_stubs.c`
+into `game/WINMM.dll`. The package payload `game/WINMM.dll` is committed so the
+archive can be built without the toolchain; rebuild and commit it after
+changing the C source or a profile. Override the compiler with
+`MINGW_CC=/path/to/x86_64-w64-mingw32-gcc`.
 
-```sh
-x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -static-libgcc \
-  -o native/WINMM.dll native/well_dweller_proxy.c -lws2_32
-cp -f native/WINMM.dll game/WINMM.dll
-```
-
-The package payload `game/WINMM.dll` is committed so the archive can be built
-without the toolchain; rebuild and commit it after changing the C source.
-Override the compiler with `MINGW_CC=/path/to/x86_64-w64-mingw32-gcc`.
-
-Full backend documentation (runtime flow, memory layout, log, troubleshooting,
-limitations): [`native/README.md`](native/README.md).
+Full backend documentation (runtime flow, profiles, memory layout, log,
+troubleshooting, limitations): [`native/README.md`](native/README.md).
 Wire protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Frontend
@@ -130,7 +133,8 @@ using the real game map artwork:
 
 Marker sprites and metadata live in `page/assets/markers/`. The page has no
 status badge and requests no permissions (`permissions: []`). No debug data is
-exposed.
+exposed. It consumes `hello` for the waiting overlay wording and accepts the
+`cols`/`len` fields of `map` messages.
 
 Preview locally with synthetic sample data (no game or device needed):
 
@@ -149,7 +153,7 @@ Implementation notes and controls: [`docs/FRONTEND.md`](docs/FRONTEND.md).
 
 ```sh
 python3 tools/pack.py .
-# -> dist/well-dweller-ds-0.1.0.ddcompanion
+# -> dist/well-dweller-ds-0.2.0.ddcompanion
 ```
 
 `tools/pack.py` includes only the runtime package: `companion.json`, `page/`
@@ -172,32 +176,12 @@ droiddeckctl companion push . --app 3699590
 # fully restart Well Dweller afterwards
 ```
 
-### Device workflow in the research workspace
-
-This repository lives at `packages/well-dweller/` inside the Well Dweller
-research workspace, next to `packages/well-dweller-probe/`. Device helpers from
-the parent workspace stay available at `../../tools/wd.py` and
-`../../tools/cdp_eval.js`:
-
-```sh
-# from packages/well-dweller
-../../tools/wd.py lease acquire --purpose "well dweller map companion"
-droiddeckctl companion push . --app 3699590
-../../tools/wd.py quit && ../../tools/wd.py launch --slot 1
-../../tools/wd.py screenshot /tmp/bottom.png
-```
-
-The research workspace's `tools/wd.py`, `tools/cdp_eval.js` and
-`../droiddeck-kit` are not needed to build or pack this repository; they are
-used for device runs, log inspection and WebView debugging during development.
-
 A release zip should be attached to a tagged GitHub release and listed in
 `DroidDeck-Companions` following that repository's contribution rules.
 
 ## Bundled map assets
 
-`page/assets/` contains the map artwork used by the page (copied from the
-probe companion package):
+`page/assets/` contains the map artwork used by the page:
 
 - `s_map_small.png` — grid map sprite;
 - `s_map_zoom.webp`, `s_map_zoom2.webp`, `s_map_zoom3.webp` — painted map
@@ -208,11 +192,11 @@ probe companion package):
 
 ## Known limitations
 
-- Backend memory offsets/signatures are for Well Dweller 1.0 (v. 9.30.2026);
-  a game update may require locating new offsets.
-- After a page/WebView reload while the game is running, `map` and `markers`
-  are not re-sent until they change (a fresh game launch always delivers them).
-  This is a planned backend improvement.
+- Backend memory offsets/signatures are build-specific. The bundled profile
+  targets Well Dweller 1.0 (v. 9.30.2026); a game update may require adding a
+  new profile under `native/profiles/` and rebuilding `game/WINMM.dll`.
+- Marker discovery is disabled in the bundled profile (`markers.enabled:
+  false`) as a safety measure; map and player state work without it.
 - The backend ignores incoming commands; no `commands` permission is used.
 
 ## Credits and license

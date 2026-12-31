@@ -1,0 +1,78 @@
+{
+  "id": "well-dweller-1.0-2026.09.30",
+  "display_name": "Well Dweller 1.0 (v. 9.30.2026)",
+  "game_version": "1.0",
+  "game_build": "9.30.2026",
+  "match": {
+    "exe_sha256": "dabebd9145ad005b2fde2d06d8c018fc58520f156900ad48f4a8dea6aa625cc2",
+    "exe_size": 71230976,
+    "default": true
+  },
+  "player": {
+    "base": "absolute",
+    "x": "0x5ef5e8",
+    "y": "0x5ef5f8"
+  },
+  "globals": {
+    "signature_offset": 0,
+    "signature_value": "0x0200000200000041",
+    "anchor_checks": [
+      {
+        "offset": 16,
+        "value": "0x0200000100000002"
+      },
+      {
+        "offset": 32,
+        "value": "0x0200000200000040"
+      },
+      {
+        "offset": 96,
+        "value": "0x020000020000003f"
+      },
+      {
+        "offset": 144,
+        "value": "0x020000020000003e"
+      }
+    ],
+    "read_start": -496,
+    "read_length": 640,
+    "currency_offset": -496,
+    "gametime_offset": -64,
+    "saved_room_offset": -16,
+    "origin_y_offset": 64,
+    "origin_x_offset": 80,
+    "clamped_y_offset": 112,
+    "clamped_x_offset": 128
+  },
+  "map": {
+    "len": 6719,
+    "columns": 106,
+    "fast_scan_limit": "0x60000000",
+    "allow_full_scan": false
+  },
+  "markers": {
+    "enabled": false,
+    "table_magic": "0xdeadc0de",
+    "owner_offset": -24,
+    "data_offset": 40,
+    "min_table_size": 4096,
+    "size_alignment": 4096,
+    "max_table_size": 262144,
+    "max_entries": 256,
+    "field_ids": {
+      "wave": "0x18b3f",
+      "xpos": "0x18b46",
+      "xpos_zoom": "0x18b47",
+      "ypos": "0x18b48",
+      "ypos_zoom": "0x18b49",
+      "room": "0x18b0a",
+      "sprite_zoom": "0x18b12",
+      "destroy": "0x18ad4",
+      "key": "0x18af5",
+      "sprite": "0x19796",
+      "animate": "0x18aba",
+      "animate_small": "0x18abb",
+      "image_index": "0x18af3"
+    }
+  }
+}
