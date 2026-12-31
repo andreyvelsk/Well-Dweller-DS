@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Build outputs and release archives
+dist/
+*.ddcompanion
+native/WINMM.dll

@@ -1,0 +1,195 @@
+# Well Dweller Map — DroidDeck companion
+
+Bottom-screen companion package for **Well Dweller** (Steam AppID `3699590`) on
+DroidDeck dual-screen handhelds.
+
+This repository is the complete companion project: the game-side backend
+(`WINMM.dll` proxy), the DroidDeck package manifest and a placeholder frontend.
+It builds the installable `.ddcompanion` archive and keeps the documentation
+needed to rebuild and extend both sides.
+
+- **Package id:** `well-dweller-map`
+- **Game:** Well Dweller, Steam AppID `3699590` (tested build: 1.0, v. 9.30.2026)
+- **Link:** `tcp://127.0.0.1:27341`, lines framing, token required
+- **Status:** backend works and is documented; frontend is a diagnostic
+  placeholder. The full map view will be built from the probe page in a later
+  release. This package ships **no game assets**.
+
+## What the companion will show
+
+The live explored map of Well Dweller in two styles (grid and painted),
+switchable in the page, with the player's position, the current cell and live
+in-game map markers. The current release ships the backend and a placeholder
+page that shows connection status and a live summary of `state`, `map` and
+`markers` packets.
+
+## Repository layout
+
+```
+.
+├── companion.json          DroidDeck package manifest
+├── page/
+│   └── index.html          placeholder frontend (no game assets)
+├── game/
+│   └── WINMM.dll           built game-side backend payload (x86-64 PE)
+├── preview/
+│   └── sample.txt          synthetic protocol sample for desktop preview
+├── native/
+│   ├── well_dweller_proxy.c  backend source (Win32 + Winsock2)
+│   ├── build.sh            cross-compile script (mingw-w64)
+│   └── README.md           backend build + runtime documentation
+├── docs/
+│   ├── PROTOCOL.md         wire protocol and map geometry
+│   └── FRONTEND.md         placeholder status and map-page plan
+├── tools/
+│   ├── preview.py          local preview server with stand-in bridge
+│   ├── preview-bridge.js   stand-in for /droiddeck/bridge.js
+│   ├── pack.py             builds dist/<id>-<version>.ddcompanion
+│   └── LICENSE             MIT license of the template tools (Droid-Deck)
+├── LICENSE                 MIT license of this project
+└── README.md
+```
+
+## Install (players)
+
+1. Install the release `.ddcompanion` file from the DroidDeck Packages list
+   (or import the file) and enable **Well Dweller Map** for Well Dweller.
+2. Start Well Dweller. Enabling the package installs `WINMM.dll` next to
+   `WellDweller.exe` and sets `WINEDLLOVERRIDES=winmm=n,b` for the launch.
+3. The game must be **fully restarted** after enabling, updating or disabling
+   the package (the DLL and environment are read at process start).
+4. Turning the package off removes the installed `WINMM.dll` and the launch
+   environment entry; it does not modify the game's own files.
+
+Migration note: the earlier research probe package used id
+`well-dweller-probe` and the same port/DLL. Disable and remove that probe
+package before enabling `well-dweller-map`, otherwise both packages write
+`WINMM.dll` and compete for the link.
+
+## Backend
+
+The backend is the `WINMM.dll` proxy in `native/well_dweller_proxy.c`:
+
+- exports the six WinMM functions imported by `WellDweller.exe`;
+- finds the live globals block by signature, reads player coordinates, room
+  map origin, saved room, currency and the clamped map marker;
+- locates the live 6719-character `map_full` YYString and the live
+  `_map_mark_wrapper` marker hash table in the game process's memory;
+- connects to DroidDeck's listening link on `127.0.0.1:27341`, authenticates
+  with the `DROIDDECK_COMPANION_TOKEN` first line, and streams `state`, `map`
+  and `markers` JSON lines;
+- logs to `%LOCALAPPDATA%\WellDweller\wd_proxy.log` inside the game's Wine
+  prefix.
+
+### Build the backend
+
+Requires `mingw-w64` (`brew install mingw-w64` on macOS; on Debian/Ubuntu
+`sudo apt install gcc-mingw-w64-x86-64`).
+
+```sh
+sh native/build.sh
+```
+
+This compiles:
+
+```sh
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -static-libgcc \
+  -o native/WINMM.dll native/well_dweller_proxy.c -lws2_32
+cp -f native/WINMM.dll game/WINMM.dll
+```
+
+The package payload `game/WINMM.dll` is committed so the archive can be built
+without the toolchain; rebuild and commit it after changing the C source.
+Override the compiler with `MINGW_CC=/path/to/x86_64-w64-mingw32-gcc`.
+
+Full backend documentation (runtime flow, memory layout, log, troubleshooting,
+limitations): [`native/README.md`](native/README.md).
+Wire protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Frontend
+
+`page/index.html` is a placeholder page (plain HTML/CSS/JS, Chromium 109,
+touch-friendly for the 538×405 bottom panel and portrait boxes). It loads
+`/droiddeck/bridge.js`, shows `Waiting for the game…` / `Connected` /
+`Port busy`, and displays live counters: player cell, map position, saved room,
+opened cells (`'2'` count in the latest `map` mask), marker count and packet
+count. `window.__wd` exposes the live debug state.
+
+The package requests no page permissions yet (`permissions: []`) because the
+stub only receives data and the backend ignores commands.
+
+Preview locally with synthetic sample data (no game or device needed):
+
+```sh
+python3 tools/preview.py .
+# open http://127.0.0.1:8765/
+```
+
+The preview bridge replays `preview/sample.txt` and logs page `send()` calls.
+The sample is synthetic (a small generated mask, fake room/positions/markers),
+not extracted from the game.
+
+Plans for the real map page and the no-game-assets rule:
+[`docs/FRONTEND.md`](docs/FRONTEND.md).
+
+## Package the companion
+
+```sh
+python3 tools/pack.py .
+# -> dist/well-dweller-map-0.1.0.ddcompanion
+```
+
+`tools/pack.py` includes only the runtime package: `companion.json`, `page/`
+and `game/`. Development files (`preview/`, `native/`, `docs/`, `tools/`,
+`README.md`, license and dotfiles) stay in the repository and are not packed.
+`dist/` is git-ignored.
+
+Resulting archive layout:
+
+```
+companion.json
+page/index.html
+game/WINMM.dll
+```
+
+Test on a device (DroidDeck's debugging tools enabled, device connected):
+
+```sh
+droiddeckctl companion push . --app 3699590
+# fully restart Well Dweller afterwards
+```
+
+A release zip should be attached to a tagged GitHub release and listed in
+`DroidDeck-Companions` following that repository's contribution rules.
+
+## No game assets
+
+This repository and the `.ddcompanion` archive contain **no game assets**:
+
+- no extracted map sprites, marker icons, spritesheets, fonts, sounds, saves,
+  `data.win` or game screenshots;
+- `preview/sample.txt` is generated synthetic protocol data;
+- the placeholder page uses only CSS-drawn UI;
+- the future map page must obtain game art from the player's own game files at
+  runtime or render a schematic map, never bundle extracted game artwork (see
+  `docs/FRONTEND.md`).
+
+## Known limitations
+
+- Backend memory offsets/signatures are for Well Dweller 1.0 (v. 9.30.2026);
+  a game update may require locating new offsets.
+- After a page/WebView reload while the game is running, `map` and `markers`
+  are not re-sent until they change (a fresh game launch always delivers them).
+  This is a planned backend improvement.
+- The backend ignores incoming commands; no `commands` permission is used.
+- The current page is a placeholder; the live map view is not implemented yet.
+
+## Credits and license
+
+- This project is MIT licensed — see [`LICENSE`](LICENSE).
+- `tools/preview.py`, `tools/preview-bridge.js` and the packaging approach are
+  based on [DroidDeck-Companion-Template](https://github.com/Droid-Deck/DroidDeck-Companion-Template)
+  (MIT, Copyright (c) 2026 Droid-Deck); its license is kept in
+  [`tools/LICENSE`](tools/LICENSE).
+- Well Dweller and its assets belong to their respective authors; no game
+  assets are redistributed here.

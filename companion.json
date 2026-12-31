@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "id": "well-dweller-map",
+  "name": "Well Dweller Map",
+  "version": "0.1.0",
+  "author": "andrey_velsk",
+  "description": "Live explored map of Well Dweller: opened cells, the player's position and live map markers. This release ships the game-side backend and a diagnostic placeholder page; the full map view is coming next.",
+  "games": [
+    {
+      "steam": 3699590
+    }
+  ],
+  "page": "page/index.html",
+  "link": {
+    "listen": "tcp://127.0.0.1:27341",
+    "framing": "lines",
+    "token": true
+  },
+  "install": {
+    "files": [
+      {
+        "from": "game/WINMM.dll",
+        "to": "WINMM.dll"
+      }
+    ],
+    "env": {
+      "WINEDLLOVERRIDES": "winmm=n,b"
+    }
+  },
+  "permissions": []
+}
