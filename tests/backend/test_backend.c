@@ -700,29 +700,60 @@ static void test_map_find_adopt_poll(void) {
 typedef struct {
     uint64_t magic_addr;
     uint64_t data;
+    uint64_t record;
     uint32_t size;
     uint32_t buckets;
 } MarkerTable;
 
-static MarkerTable make_marker_table_owned(uint32_t size, uint64_t owner) {
+static uint64_t g_marker_anchor = 0;
+static uint64_t g_marker_ptr_addr = 0;
+static uint64_t g_marker_array = 0;
+
+/* Model the real GameMaker DS map runtime layout:
+ *   anchor + marker_handle_offset -> RValue kind 15 with handle in payload
+ *   *marker_ds_maps_ptr_addr      -> handle array
+ *   array[handle]                 -> slot { record, ... }
+ *   record[0]                     -> table data pointer (magic + 0x18)
+ * Stale magic blocks remain in memory but are not reachable via the handle. */
+static void marker_registry_init(void) {
+    g_marker_anchor = test_mem_alloc(0x200, 16);
+    g_marker_ptr_addr = test_mem_alloc(8, 8);
+    g_marker_array = test_mem_alloc(512 * 8, 8);
+    test_mem_write_u64(g_marker_ptr_addr, g_marker_array);
+    test_profile_mut()->marker_handle_offset = 96;
+    test_profile_mut()->marker_ds_maps_ptr_addr = g_marker_ptr_addr;
+    wd_markers_set_anchor(g_marker_anchor);
+}
+
+static MarkerTable make_marker_table_slot(uint32_t size, uint32_t handle) {
     MarkerTable mt;
     memset(&mt, 0, sizeof(mt));
     mt.size = size;
     mt.buckets = size / 16;
-    uint64_t block = test_mem_alloc(64 + size, 8);
-    mt.magic_addr = block + 24;
+    uint64_t block = test_mem_alloc(0x40 + size, 8);
+    mt.magic_addr = block + 0x18;
     mt.data = mt.magic_addr + 40;
-    if (!owner) owner = test_mem_alloc(32, 8);
-    test_mem_write_u64(mt.magic_addr - 24, owner);
-    // Owner GC object points at its current dynamic-key hash table block.
-    test_mem_write_u64(owner + 0x10, mt.magic_addr);
     uint64_t magicq = ((uint64_t)0xdeadc0deULL << 32) | (uint64_t)size;
     test_mem_write_u64(mt.magic_addr, magicq);
+    mt.record = test_mem_alloc(16, 8);
+    test_mem_write_u64(mt.record, mt.magic_addr + 0x18);
+    test_mem_write_u32(mt.record + 8, 0xff);
+    test_mem_write_u32(mt.record + 12, 0);
+    uint64_t slot = test_mem_alloc(32, 8);
+    test_mem_write_u64(slot, mt.record);
+    test_mem_write_u64(slot + 0x10, 0);
+    test_mem_write_u64(g_marker_array + (uint64_t)handle * 8, slot);
     return mt;
 }
 
-static MarkerTable make_marker_table(uint32_t size) {
-    return make_marker_table_owned(size, 0);
+static void marker_set_live_handle(uint64_t anchor, uint32_t handle) {
+    uint64_t payload = 0x0200000200000000ULL | (uint64_t)handle;
+    uint8_t rv[16];
+    memset(rv, 0, sizeof(rv));
+    memcpy(rv, &payload, 8);
+    uint32_t kind = 15;
+    memcpy(rv + 12, &kind, 4);
+    test_mem_write(anchor + (uint64_t)test_profile()->marker_handle_offset, rv, 16);
 }
 
 static void marker_table_put(MarkerTable *mt, uint32_t bucket, uint64_t node) {
@@ -813,19 +844,27 @@ static uint64_t build_marker(MarkerBuilder *mb, const char *key, const char *roo
 
 static void test_markers(void) {
     test_mem_reset();
+    wd_markers_set_anchor(0);
     wd_markers_mark_invalid();
-
-    uint8_t pat[4] = {0, 0, 0, 0};
-    wd_markers_pattern(pat);
-    CK_INT(pat[0], 0xde);
-    CK_INT(pat[1], 0xc0);
-    CK_INT(pat[2], 0xad);
-    CK_INT(pat[3], 0xde);
 
     CK_INT(wd_markers_discover(), 0);
     CK_INT(wd_markers_found(), 0);
 
-    MarkerTable mt = make_marker_table(64);
+    marker_registry_init();
+
+    /* Stale/decoy magic tables exist before and after the live one. */
+    MarkerTable decoy = make_marker_table_slot(64, 10);
+    MarkerBuilder mb_decoy;
+    uint64_t decoy_node = build_marker(&mb_decoy, "9,9", "R9", "s_decoy", "s_decoy",
+                                       9, 9, 9, 9, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&decoy, 0, decoy_node);
+    MarkerTable hidden = make_marker_table_slot(64, 20);
+    MarkerBuilder mb_hidden;
+    uint64_t hidden_node = build_marker(&mb_hidden, "AN_1,2", "AN_04", "s_hidden", "s_hidden",
+                                        1, 2, 1, 2, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&hidden, 0, hidden_node);
+
+    MarkerTable mt = make_marker_table_slot(64, 3);
     MarkerBuilder mb1;
     uint64_t node1 = build_marker(&mb1, "49,23", "AN_04", "s_marker_map_save",
                                   "s_marker_map_save", 49, 23, 49, 22.5,
@@ -837,6 +876,7 @@ static void test_markers(void) {
     marker_table_put(&mt, 1, node2);
     marker_table_put(&mt, 2, node1); // duplicate key is deduplicated
     marker_table_put(&mt, 3, 0x1234); // invalid node pointer is skipped
+    marker_set_live_handle(g_marker_anchor, 3);
 
     CK_INT(wd_markers_discover(), 1);
     CK_INT(wd_markers_found(), 1);
@@ -880,85 +920,109 @@ static void test_markers(void) {
     CK_INT(wd_markers_read(items, 1, &count), 1);
     CK_INT(count, 1);
 
-    // Corrupted table magic / owner cause reads to fail.
+    // Corrupted table magic / record pointer / handle make reads fail.
     uint64_t savedMagic = 0;
     memcpy(&savedMagic, test_mem_at(mt.magic_addr, 8), 8);
     test_mem_write_u32(mt.magic_addr + 4, 0x12345678U);
     CK_INT(wd_markers_read(items, 8, &count), 0);
     test_mem_write_u64(mt.magic_addr, savedMagic);
-
-    uint64_t savedOwner = 0;
-    memcpy(&savedOwner, test_mem_at(mt.magic_addr - 24, 8), 8);
-    test_mem_write_u64(mt.magic_addr - 24, 0x10ULL);
-    CK_INT(wd_markers_read(items, 8, &count), 0);
-    test_mem_write_u64(mt.magic_addr - 24, savedOwner);
     CK_INT(wd_markers_read(items, 8, &count), 1);
 
-    // magic callback rejects bad table sizes.
-    test_mem_reset();
-    MarkerTable small = make_marker_table(32);
-    wd_markers_scan_ctx mx;
-    memset(&mx, 0, sizeof(mx));
-    wd_markers_magic_cb(small.magic_addr + 4, test_mem_at(small.magic_addr + 4, 1), 0, &mx);
-    CK_INT(mx.found, 0);
+    uint64_t savedRec0 = 0;
+    memcpy(&savedRec0, test_mem_at(mt.record, 8), 8);
+    test_mem_write_u64(mt.record, 0x10ULL);
+    CK_INT(wd_markers_read(items, 8, &count), 0);
+    test_mem_write_u64(mt.record, savedRec0);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
 
-    // Owner pointer missing also rejects.
-    test_mem_reset();
-    MarkerTable noOwner = make_marker_table(64);
-    MarkerBuilder mb;
-    uint64_t node = build_marker(&mb, "1,1", "R", "s", "s", 1, 1, 1, 1,
-                                 0, 0, 0, 0, 0, 0, NULL);
-    marker_table_put(&noOwner, 0, node);
-    test_mem_write_u64(noOwner.magic_addr - 24, 0);
-    memset(&mx, 0, sizeof(mx));
-    wd_markers_magic_cb(noOwner.magic_addr + 4, test_mem_at(noOwner.magic_addr + 4, 1), 0, &mx);
-    CK_INT(mx.found, 0);
+    uint64_t savedRv = 0;
+    memcpy(&savedRv, test_mem_at(g_marker_anchor + 96, 8), 8);
+    test_mem_write_u64(g_marker_anchor + 96, 0x0200000100000003ULL);
+    CK_INT(wd_markers_read(items, 8, &count), 0);
+    test_mem_write_u64(g_marker_anchor + 96, savedRv);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
 
-    // Accepting a discovered context sets found state; mark_invalid clears it.
-    mx.found = 1;
-    mx.magic_addr = noOwner.magic_addr;
-    mx.data = noOwner.data;
-    mx.size = noOwner.size;
-    mx.count = 1;
-    CK_INT(wd_markers_accept(&mx), 1);
+    // An empty live table is valid (all markers removed).
+    MarkerTable empty = make_marker_table_slot(64, 4);
+    marker_set_live_handle(g_marker_anchor, 4);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 0);
+    CK_INT(wd_markers_discover(), 1);
+    (void)empty;
+
+    // Accepting a discovered state sets found; mark_invalid clears it.
     CK_INT(wd_markers_found(), 1);
     wd_markers_mark_invalid();
     CK_INT(wd_markers_found(), 0);
     CK_INT(wd_markers_read(items, 8, &count), 0);
+}
 
-    // Adding/removing markers reallocates the dynamic-key table; the old
-    // block can stay readable with stale contents. The reader must follow
-    // the owner GC object to the new table.
+static void test_markers_rehash_and_restart(void) {
+    // Rehash: the same live handle/record now points to a new table block;
+    // the old block stays in memory with stale markers and must not be used.
     test_mem_reset();
+    wd_markers_set_anchor(0);
     wd_markers_mark_invalid();
-    uint64_t shared_owner = test_mem_alloc(32, 8);
-    MarkerTable old_table = make_marker_table_owned(64, shared_owner);
+    marker_registry_init();
+    MarkerTable old_table = make_marker_table_slot(64, 5);
     MarkerBuilder mb_old;
     uint64_t old_node = build_marker(&mb_old, "1,1", "R1", "s_star1", "s_star1",
                                      1, 1, 1, 1, 0, 0, 0, 0, 0, 0, NULL);
     marker_table_put(&old_table, 0, old_node);
+    marker_set_live_handle(g_marker_anchor, 5);
     CK_INT(wd_markers_discover(), 1);
-    CK_INT(wd_markers_found(), 1);
+    wd_marker_info items[8];
+    int count = 0;
     CK_INT(wd_markers_read(items, 8, &count), 1);
     CK_INT(count, 1);
     ck_str("before rehash", items[0].key, "1,1");
 
-    // New table at a different address, same owner. The old table block and
-    // its magic header remain intact, so only following the owner finds it.
-    MarkerTable new_table = make_marker_table_owned(128, shared_owner);
+    MarkerTable new_table = make_marker_table_slot(128, 5);
     MarkerBuilder mb_new;
     uint64_t new_node = build_marker(&mb_new, "2,2", "R2", "s_star2", "s_star2",
                                      2, 2, 2, 2, 0, 0, 0, 0, 0, 0, NULL);
     marker_table_put(&new_table, 0, old_node);
     marker_table_put(&new_table, 1, new_node);
-    CK_INT(wd_markers_refresh(), 1);
     CK_INT(wd_markers_read(items, 8, &count), 1);
     CK_INT(count, 2);
     ck_str("after rehash 0", items[0].key, "1,1");
     ck_str("after rehash 1", items[1].key, "2,2");
-    // New table is cached; further reads keep using it.
+    (void)old_table;
+
+    // Handle change (save reload / new game): reading resolves the handle
+    // from the globals RValue each time, so no rescan is required.
+    MarkerTable reloaded = make_marker_table_slot(64, 12);
+    MarkerBuilder mb_rel;
+    uint64_t rel_node = build_marker(&mb_rel, "7,7", "R7", "s_rel", "s_rel",
+                                     7, 7, 7, 7, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&reloaded, 0, rel_node);
+    marker_set_live_handle(g_marker_anchor, 12);
     CK_INT(wd_markers_read(items, 8, &count), 1);
-    CK_INT(count, 2);
+    CK_INT(count, 1);
+    ck_str("after handle change", items[0].key, "7,7");
+
+    // Regression "restart": a new memory layout where a stale valid magic
+    // block is allocated before the live table and looks like the best match.
+    test_mem_reset();
+    wd_markers_set_anchor(0);
+    wd_markers_mark_invalid();
+    marker_registry_init();
+    MarkerTable stale = make_marker_table_slot(64, 2);
+    MarkerBuilder mb_stale;
+    uint64_t stale_node = build_marker(&mb_stale, "0,0", "R0", "s_stale", "s_stale",
+                                       0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&stale, 0, stale_node);
+    MarkerTable live = make_marker_table_slot(64, 9);
+    MarkerBuilder mb_live;
+    uint64_t live_node = build_marker(&mb_live, "8,8", "R8", "s_live", "s_live",
+                                      8, 8, 8, 8, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&live, 0, live_node);
+    marker_set_live_handle(g_marker_anchor, 9);
+    CK_INT(wd_markers_discover(), 1);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 1);
+    ck_str("restart uses live handle", items[0].key, "8,8");
+    (void)stale;
 
     wd_markers_mark_invalid();
     CK_INT(wd_markers_found(), 0);
@@ -988,14 +1052,14 @@ static void test_backend_status(void) {
     wd_map_cand_free(&mc);
     ck_str("status no markers", wd_backend_status(&b), "live_no_markers");
 
-    wd_markers_scan_ctx mx;
-    memset(&mx, 0, sizeof(mx));
-    mx.found = 1;
-    mx.magic_addr = TEST_MEM_BASE;
-    mx.data = TEST_MEM_BASE + 40;
-    mx.size = 64;
-    mx.count = 1;
-    CK_INT(wd_markers_accept(&mx), 1);
+    marker_registry_init();
+    MarkerTable mt = make_marker_table_slot(64, 3);
+    MarkerBuilder mb;
+    uint64_t node = build_marker(&mb, "1,1", "R1", "s", "s",
+                                 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&mt, 0, node);
+    marker_set_live_handle(g_marker_anchor, 3);
+    CK_INT(wd_markers_discover(), 1);
     ck_str("status live", wd_backend_status(&b), "live");
     wd_markers_mark_invalid();
 }
@@ -1165,14 +1229,17 @@ static void test_messages_hello(void) {
 
 static void test_messages_markers(void) {
     test_mem_reset();
+    wd_markers_set_anchor(0);
     wd_markers_mark_invalid();
-    MarkerTable mt = make_marker_table(64);
+    marker_registry_init();
+    MarkerTable mt = make_marker_table_slot(64, 3);
     MarkerBuilder mb;
     uint64_t xrv = 0;
     uint64_t node = build_marker(&mb, "49,23", "AN_04", "s_marker_map_save",
                                  "s_marker_map_save", 49, 23, 49, 22.5,
                                  1, 1, 0, 0, 1, 2, &xrv);
     marker_table_put(&mt, 0, node);
+    marker_set_live_handle(g_marker_anchor, 3);
 
     test_net_reset();
     wd_msg_on_connected();
@@ -1209,18 +1276,15 @@ static void test_messages_markers(void) {
     CK_INT(wd_msg_poll_markers(), 1);
     CK_INT(test_net_count(), sends);
 
-    // Marker added by the game: dynamic wrapper table is reallocated and the
-    // next poll must emit a full list containing the new marker.
-    uint64_t owner = 0;
-    memcpy(&owner, test_mem_at(mt.magic_addr - 24, 8), 8);
-    MarkerTable grown = make_marker_table_owned(128, owner);
+    // Marker added by the game: the table is repointed for the same live
+    // handle and the next poll must emit a full list containing the new marker.
+    MarkerTable grown = make_marker_table_slot(128, 3);
     MarkerBuilder mb2;
     uint64_t node2 = build_marker(&mb2, "50,24", "AN_04", "s_star1",
                                   "s_star1", 50, 24, 50, 24.5,
                                   0, 1, 0, 0, 0, 0, NULL);
     marker_table_put(&grown, 0, node);
     marker_table_put(&grown, 1, node2);
-    CK_INT(wd_markers_refresh(), 1);
     CK_INT(wd_msg_poll_markers(), 1);
     CK_INT(test_net_count(), sends + 1);
     ck_contains("markers rehash count", test_net_last(), "\"count\":2");
@@ -1263,6 +1327,7 @@ int main(void) {
         {"map candidates", test_map_candidates},
         {"map find/adopt/poll", test_map_find_adopt_poll},
         {"markers decode/read/discover", test_markers},
+        {"markers rehash and restart", test_markers_rehash_and_restart},
         {"backend status", test_backend_status},
         {"messages state full", test_messages_state_full},
         {"messages map", test_messages_map},

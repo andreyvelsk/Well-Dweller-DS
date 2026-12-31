@@ -13,7 +13,6 @@
 
 static wd_anchor_ctx g_high_anchor_ctx;
 static wd_map_cand g_high_map_ctx;
-static wd_markers_scan_ctx g_high_markers_ctx;
 
 static uint64_t fast_scan_resume_start(void) {
     uint64_t lim = wd_profile_current()->map_fast_scan_limit;
@@ -65,7 +64,6 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
     uint64_t last_map_verify = 0;
     uint64_t last_ready_check = 0;
     uint64_t last_markers_try = 0;
-    uint64_t last_markers_refresh = 0;
     uint64_t last_snapshot_resend = 0;
     int map_verify_attempts = 0;
     int anchor_settled_at = 0;
@@ -124,6 +122,7 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
             if (!backend.anchor_found && g_high_anchor_ctx.found) {
                 anchor = g_high_anchor_ctx.addr;
                 backend.anchor_found = 1;
+                wd_markers_set_anchor(anchor);
                 last_ready_check = 0;
                 wd_log_line("globals anchor=0x%llx (full scan)", (unsigned long long)anchor);
             } else if (!backend.anchor_found) {
@@ -144,22 +143,6 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
             } else if (!wd_map_scanned()) {
                 wd_log_line("map_full not found in full scan");
             }
-        } else if (done == WD_HIGH_JOB_MARKERS) {
-            last_markers_try = now;
-            if (!wd_markers_found() && g_high_markers_ctx.found &&
-                wd_markers_accept(&g_high_markers_ctx)) {
-                int mr = wd_msg_poll_markers();
-                if (mr == 0) {
-                    wd_log_line("send markers failed; reconnecting");
-                    reconnect_with_delay(connect_state_logged);
-                    continue;
-                } else if (mr < 0) {
-                    wd_log_line("markers table became invalid right after full discover");
-                    wd_markers_mark_invalid();
-                }
-            } else if (!wd_markers_found()) {
-                wd_log_line("markers table not found in full scan");
-            }
         }
 
         if (!backend.anchor_found && now - last_anchor_try >= 2000 && !wd_high_scan_active()) {
@@ -167,6 +150,7 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
             anchor = wd_globals_locate_low();
             if (anchor) {
                 backend.anchor_found = 1;
+                wd_markers_set_anchor(anchor);
                 last_ready_check = 0;
                 wd_log_line("globals anchor=0x%llx", (unsigned long long)anchor);
             } else {
@@ -304,27 +288,12 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
                             wd_log_line("markers table became invalid right after discover");
                             wd_markers_mark_invalid();
                         }
-                    } else if (wd_profile_current()->map_allow_full_scan) {
-                        if (strcmp(connect_state_logged, "nomarkers") != 0) {
-                            wd_log_line("markers table not found in fast range; starting background full scan");
-                            strcpy(connect_state_logged, "nomarkers");
-                        }
-                        memset(&g_high_markers_ctx, 0, sizeof(g_high_markers_ctx));
-                        uint8_t magic_pat[4];
-                        wd_markers_pattern(magic_pat);
-                        wd_high_scan_start(WD_HIGH_JOB_MARKERS, magic_pat, sizeof(magic_pat),
-                                           fast_scan_resume_start(), wd_markers_magic_cb,
-                                           &g_high_markers_ctx);
                     } else if (strcmp(connect_state_logged, "nomarkers") != 0) {
-                        wd_log_line("markers table not found in fast range");
+                        wd_log_line("markers table not resolved from globals handle");
                         strcpy(connect_state_logged, "nomarkers");
                     }
                 }
             } else {
-                if (now - last_markers_refresh >= 1000) {
-                    last_markers_refresh = now;
-                    wd_markers_refresh();
-                }
                 int mr = wd_msg_poll_markers();
                 if (mr == 0) {
                     wd_log_line("send markers failed; reconnecting");
@@ -334,7 +303,6 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
                     wd_log_line("markers table invalid; rediscovering");
                     wd_markers_mark_invalid();
                     last_markers_try = 0;
-                    last_markers_refresh = 0;
                 }
             }
         }

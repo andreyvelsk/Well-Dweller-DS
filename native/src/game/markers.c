@@ -4,44 +4,41 @@
 #include "game/rvalue.h"
 #include "platform/log.h"
 #include "platform/mem.h"
-#include "platform/scan.h"
 
-/* Live map markers (struct tables in GC heap).
+/* Live map markers.
  *
- * Markers live in the GML struct recorded in `_map_mark_wrapper`. The
- * wrapper is a dynamic-key hash table block with allocator header:
- *   magic_addr-0x18 : owner GC object pointer (non-zero when live)
- *   magic_addr      : qword TABLE_MAGIC0000SIZE (SIZE = table bytes)
- *   data            : magic_addr + marker data_offset, 16-byte buckets
- * Bucket -> node: node+0x10 hash, node+0x18 key RValue ptr; the key
- * RValue is followed by the value RValue (kind 6 = struct object).
- * The marker struct object points (via gcobj at +8, gcobj+0x10) to a
- * 0x200-byte fixed-field hash table. Field bucket layout:
+ * Markers are GML structs stored in the live `_map_mark_wrapper` DS map.
+ * The runtime resolves DS map handles through a global handle table:
+ *
+ *   globals anchor + profile->marker_handle_offset
+ *       : RValue kind 15, payload = 0x02000002_00000000 | handle
+ *   *(uint64_t *)(profile->marker_ds_maps_ptr_addr)
+ *       : pointer to the DS handle array
+ *   array[handle]
+ *       : slot object; slot[0] = record pointer
+ *   record[0]
+ *       : table data pointer (table data starts 0x18 bytes after allocator magic)
+ *   data_ptr - 0x18
+ *       : qword TABLE_MAGIC0000SIZE (SIZE = table bytes)
+ *
+ * Buckets are 16-byte entries at (magic + marker_data_offset), pointing to a
+ * node whose +0x18 field is the key RValue pointer; the value RValue follows
+ * the key RValue (+0x10) and is kind 6 = struct object.  A marker struct
+ * points via gc at +8 / gc+0x10 to its 0x200-byte fixed-field hash table:
  *   { RValue* value_ptr; uint32_t field_id; uint32_t field_id + 1; }
+ *
+ * The live table is resolved on every read from the current handle, so table
+ * reallocations and handle changes (save reload / new game) are followed
+ * automatically instead of guessing among stale magic blocks in memory.
  */
 
+#define WD_MARKER_HANDLE_KIND 15U
+#define WD_MARKER_HANDLE_TAG  0x02000002U
+
 static int g_markers_found = 0;
-static uint64_t g_markers_magic_addr = 0;
-static uint64_t g_markers_data = 0;
-static uint32_t g_markers_size = 0;
-
-#define WD_MARKERS_SEEN_MAX 256
-static uint64_t g_markers_seen[WD_MARKERS_SEEN_MAX];
-static int g_markers_seen_count = 0;
-
-static int markers_seen_has(uint64_t magic_addr) {
-    for (int i = 0; i < g_markers_seen_count; i++) {
-        if (g_markers_seen[i] == magic_addr) return 1;
-    }
-    return 0;
-}
-
-static void markers_seen_add(uint64_t magic_addr) {
-    if (!magic_addr || markers_seen_has(magic_addr)) return;
-    if (g_markers_seen_count < WD_MARKERS_SEEN_MAX) {
-        g_markers_seen[g_markers_seen_count++] = magic_addr;
-    }
-}
+static uint64_t g_markers_anchor = 0;
+static uint64_t g_last_magic_addr = 0;
+static uint32_t g_last_handle = 0;
 
 static int marker_parse_obj(uint64_t obj, wd_marker_info *m) {
     const wd_profile *profile = wd_profile_current();
@@ -136,26 +133,60 @@ static int marker_table_size_ok(uint32_t sz) {
     return 1;
 }
 
+static int markers_resolve_table(uint64_t *out_magic, uint64_t *out_data,
+                                 uint32_t *out_size, uint32_t *out_handle) {
+    const wd_profile *profile = wd_profile_current();
+    if (!g_markers_anchor) return 0;
+    uint64_t rv_addr = g_markers_anchor + (uint64_t)profile->marker_handle_offset;
+    uint8_t rv[16];
+    if (!wd_rpm(rv_addr, rv, 16)) return 0;
+    uint64_t payload = 0;
+    uint32_t kind = 0;
+    wd_rv_kind(rv, &payload, &kind);
+    if (kind != WD_MARKER_HANDLE_KIND) return 0;
+    if ((uint32_t)(payload >> 32) != WD_MARKER_HANDLE_TAG) return 0;
+    uint32_t handle = (uint32_t)(payload & 0xffffffffU);
+    if (handle > 0x100000U) return 0;
+
+    uint64_t array = 0;
+    if (!wd_rpm(profile->marker_ds_maps_ptr_addr, &array, 8)) return 0;
+    if (!wd_ptr_ok(array)) return 0;
+    uint64_t slot = 0;
+    if (!wd_rpm(array + (uint64_t)handle * 8ULL, &slot, 8)) return 0;
+    if (!wd_ptr_ok(slot)) return 0;
+    uint64_t record = 0;
+    if (!wd_rpm(slot, &record, 8)) return 0;
+    if (!wd_ptr_ok(record)) return 0;
+    uint64_t data_ptr = 0;
+    if (!wd_rpm(record, &data_ptr, 8)) return 0;
+    if (!wd_ptr_ok(data_ptr) || data_ptr <= 0x18ULL) return 0;
+    uint64_t magic_addr = data_ptr - 0x18ULL;
+    uint64_t magicq = 0;
+    if (!wd_rpm(magic_addr, &magicq, 8)) return 0;
+    if ((uint32_t)(magicq >> 32) != profile->marker_table_magic) return 0;
+    uint32_t size = (uint32_t)(magicq & 0xffffffffU);
+    if (!marker_table_size_ok(size)) return 0;
+    if (out_magic) *out_magic = magic_addr;
+    if (out_data) *out_data = magic_addr + (uint64_t)profile->marker_data_offset;
+    if (out_size) *out_size = size;
+    if (out_handle) *out_handle = handle;
+    return 1;
+}
+
 int wd_markers_read(wd_marker_info *items, int max_items, int *out_count) {
     if (!g_markers_found) return 0;
     const wd_profile *profile = wd_profile_current();
     int max_entries = (int)profile->marker_max_entries;
     if (max_entries > 256) max_entries = 256;
     if (max_entries > max_items) max_entries = max_items;
-    uint64_t magicq = 0;
-    if (!wd_rpm(g_markers_magic_addr, &magicq, 8) ||
-        (uint32_t)(magicq >> 32) != profile->marker_table_magic ||
-        (uint32_t)(magicq & 0xffffffffU) != g_markers_size) return 0;
-    uint64_t owner = 0;
-    if (!wd_rpm(g_markers_magic_addr + profile->marker_owner_offset, &owner, 8) ||
-        !wd_ptr_ok(owner)) return 0;
-    if (!marker_table_size_ok(g_markers_size)) return 0;
-    g_markers_data = g_markers_magic_addr + profile->marker_data_offset;
+    uint64_t magic_addr = 0, data = 0;
+    uint32_t size = 0, handle = 0;
+    if (!markers_resolve_table(&magic_addr, &data, &size, &handle)) return 0;
     static uint8_t table[0x40000];
-    if (!wd_rpm(g_markers_data, table, g_markers_size)) return 0;
+    if (!wd_rpm(data, table, size)) return 0;
     int nitems = 0;
-    uint32_t nbuckets = g_markers_size / 16;
-    for (uint32_t i = 0; i < nbuckets && nitems < max_entries; i++) {
+    uint32_t nb = size / 16;
+    for (uint32_t i = 0; i < nb && nitems < max_entries; i++) {
         uint64_t node;
         memcpy(&node, table + i * 16, 8);
         if (node == 0) continue;
@@ -172,258 +203,39 @@ int wd_markers_read(wd_marker_info *items, int max_items, int *out_count) {
     }
     qsort(items, (size_t)nitems, sizeof(wd_marker_info), marker_cmp_key);
     if (out_count) *out_count = nitems;
+    (void)handle;
     return 1;
 }
 
-#define WD_MARKER_MAX_CANDIDATES 4096
-#define WD_MARKER_MAX_NODES 65536
-
-void wd_markers_magic_cb(uint64_t hit, const uint8_t *hitchunk, size_t before, void *ctx) {
-    (void)hitchunk;
-    (void)before;
-    const wd_profile *profile = wd_profile_current();
-    wd_markers_scan_ctx *mx = (wd_markers_scan_ctx *)ctx;
-    if (mx->found || mx->abort) return;
-    if (hit < 4) return;
-    uint64_t magic_addr = hit - 4;
-    uint64_t magicq = 0, owner = 0;
-    if (!wd_rpm(magic_addr, &magicq, 8)) return;
-    if ((uint32_t)(magicq >> 32) != profile->marker_table_magic) return;
-    uint32_t sz = (uint32_t)(magicq & 0xffffffffU);
-    int max_entries = (int)profile->marker_max_entries;
-    if (max_entries > 256) max_entries = 256;
-    if (!marker_table_size_ok(sz)) return;
-    if (++mx->candidates > WD_MARKER_MAX_CANDIDATES) {
-        mx->abort = 1;
-        return;
+void wd_markers_set_anchor(uint64_t anchor) {
+    if (anchor != g_markers_anchor) {
+        g_markers_anchor = anchor;
+        if (g_markers_found) g_markers_found = 0;
     }
-    if (!wd_rpm(magic_addr + profile->marker_owner_offset, &owner, 8)) return;
-    if (!wd_ptr_ok(owner)) return;
-    uint64_t data = magic_addr + profile->marker_data_offset;
-    uint8_t *buf = (uint8_t *)malloc(sz);
-    if (!buf) return;
-    int cnt = 0;
-    if (wd_rpm(data, buf, sz)) {
-        uint32_t nb = sz / 16;
-        for (uint32_t i = 0; i < nb && cnt < max_entries; i++) {
-            uint64_t node;
-            memcpy(&node, buf + i * 16, 8);
-            if (node == 0) continue;
-            if (++mx->nodes > WD_MARKER_MAX_NODES) {
-                mx->abort = 1;
-                break;
-            }
-            wd_marker_info mi;
-            if (marker_decode_wrapper_node(node, &mi)) cnt++;
-        }
-    }
-    free(buf);
-    if (cnt > 0) {
-        mx->found = 1;
-        mx->magic_addr = magic_addr;
-        mx->data = data;
-        mx->size = sz;
-        mx->count = cnt;
-    }
-}
-
-void wd_markers_pattern(uint8_t pat[4]) {
-    uint32_t magic = wd_profile_current()->marker_table_magic;
-    memcpy(pat, &magic, 4);
-}
-
-typedef struct {
-    uint64_t magic_addr;
-    uint64_t data;
-    uint32_t size;
-    int count;
-    int has_save;
-} marker_table_cand;
-
-#define WD_MARKER_LOCAL_MAX 32
-typedef struct {
-    marker_table_cand items[WD_MARKER_LOCAL_MAX];
-    int count;
-    int candidate_tables;
-    int nodes;
-    int abort;
-} marker_local_scan;
-
-static void marker_local_cb(uint64_t hit, const uint8_t *hitchunk, size_t before, void *ctx) {
-    (void)hitchunk;
-    (void)before;
-    const wd_profile *profile = wd_profile_current();
-    marker_local_scan *ls = (marker_local_scan *)ctx;
-    if (ls->abort) return;
-    if (hit < 4) return;
-    uint64_t magic_addr = hit - 4;
-    uint64_t magicq = 0, owner = 0;
-    if (!wd_rpm(magic_addr, &magicq, 8)) return;
-    if ((uint32_t)(magicq >> 32) != profile->marker_table_magic) return;
-    uint32_t sz = (uint32_t)(magicq & 0xffffffffU);
-    if (!marker_table_size_ok(sz)) return;
-    if (!wd_rpm(magic_addr + profile->marker_owner_offset, &owner, 8)) return;
-    if (!wd_ptr_ok(owner)) return;
-    if (++ls->candidate_tables > WD_MARKER_MAX_CANDIDATES) {
-        ls->abort = 1;
-        return;
-    }
-    uint64_t data = magic_addr + profile->marker_data_offset;
-    uint32_t nb = sz / 16;
-    static uint8_t buf[0x40000];
-    if (!wd_rpm(data, buf, sz)) return;
-    int max_entries = (int)profile->marker_max_entries;
-    if (max_entries > 256) max_entries = 256;
-    int cnt = 0;
-    int has_save = 0;
-    for (uint32_t i = 0; i < nb && cnt < max_entries; i++) {
-        uint64_t node;
-        memcpy(&node, buf + i * 16, 8);
-        if (node == 0) continue;
-        if (++ls->nodes > WD_MARKER_MAX_NODES * 4) {
-            ls->abort = 1;
-            break;
-        }
-        wd_marker_info mi;
-        if (!marker_decode_wrapper_node(node, &mi)) continue;
-        cnt++;
-        if (strcmp(mi.sprite, "s_marker_map_save") == 0 ||
-            strcmp(mi.sprite_zoom, "s_marker_map_save") == 0) {
-            has_save = 1;
-        }
-    }
-    if (cnt <= 0 || ls->count >= WD_MARKER_LOCAL_MAX) return;
-    marker_table_cand *c = &ls->items[ls->count++];
-    c->magic_addr = magic_addr;
-    c->data = data;
-    c->size = sz;
-    c->count = cnt;
-    c->has_save = has_save;
-}
-
-static int markers_scan_local(marker_local_scan *ls) {
-    memset(ls, 0, sizeof(*ls));
-    uint8_t pat[4];
-    wd_markers_pattern(pat);
-    uint64_t center = g_markers_magic_addr;
-    const uint64_t radius = 64ULL * 1024ULL * 1024ULL;
-    uint64_t start = center > radius ? center - radius : 0x10000ULL;
-    uint64_t end = center + radius;
-    wd_scan_range(pat, sizeof(pat), start, end, marker_local_cb, ls);
-    return ls->count;
-}
-
-static int markers_cand_better(const marker_table_cand *a, const marker_table_cand *b,
-                               uint64_t active, int prefer_unseen) {
-    if (a->has_save != b->has_save) return a->has_save > b->has_save;
-    if (a->count != b->count) return a->count > b->count;
-    if (prefer_unseen) {
-        int au = (a->magic_addr != active) && !markers_seen_has(a->magic_addr);
-        int bu = (b->magic_addr != active) && !markers_seen_has(b->magic_addr);
-        if (au != bu) return au > bu;
-    }
-    if (a->magic_addr == active) return 1;
-    if (b->magic_addr == active) return 0;
-    return a->magic_addr > b->magic_addr;
-}
-
-static int markers_select_best(marker_local_scan *ls, uint64_t active, int prefer_unseen) {
-    int best = -1;
-    if (prefer_unseen) {
-        // A newly allocated main wrapper replaces the old table even when a
-        // marker was removed (so its entry count may be lower). Ignore the
-        // one-entry save-marker cache and hidden-wrapper copies.
-        for (int i = 0; i < ls->count; i++) {
-            marker_table_cand *c = &ls->items[i];
-            if (c->magic_addr == active || markers_seen_has(c->magic_addr)) continue;
-            if (!c->has_save || c->count <= 1) continue;
-            if (best < 0 || markers_cand_better(c, &ls->items[best], active, 0)) best = i;
-        }
-        if (best >= 0) return best;
-    }
-    for (int i = 0; i < ls->count; i++) {
-        if (best < 0 || markers_cand_better(&ls->items[i], &ls->items[best], active, prefer_unseen)) {
-            best = i;
-        }
-    }
-    return best;
-}
-
-static void markers_choose_from_scan(marker_local_scan *ls, uint64_t active, int prefer_unseen) {
-    int best = markers_select_best(ls, active, prefer_unseen);
-    if (best >= 0) {
-        marker_table_cand *c = &ls->items[best];
-        if (c->magic_addr != active) {
-            uint64_t old = g_markers_magic_addr;
-            g_markers_magic_addr = c->magic_addr;
-            g_markers_data = c->data;
-            g_markers_size = c->size;
-            if (old) markers_seen_add(old);
-            wd_log_line("markers table moved: magic=0x%llx data=0x%llx size=0x%x entries=%d",
-                        (unsigned long long)c->magic_addr, (unsigned long long)c->data,
-                        c->size, c->count);
-        }
-    }
-    for (int i = 0; i < ls->count; i++) {
-        uint64_t a = ls->items[i].magic_addr;
-        if (a != g_markers_magic_addr) markers_seen_add(a);
-    }
-}
-
-int wd_markers_accept(const wd_markers_scan_ctx *mx) {
-    if (!mx->found) return 0;
-    g_markers_magic_addr = mx->magic_addr;
-    g_markers_data = mx->data;
-    g_markers_size = mx->size;
-    g_markers_found = 1;
-    g_markers_seen_count = 0;
-    marker_local_scan ls;
-    if (markers_scan_local(&ls) > 0) {
-        markers_choose_from_scan(&ls, g_markers_magic_addr, 0);
-    }
-    wd_log_line("markers table: magic=0x%llx data=0x%llx size=0x%x entries=%d",
-                (unsigned long long)g_markers_magic_addr, (unsigned long long)g_markers_data,
-                g_markers_size, mx->count);
-    return 1;
-}
-
-int wd_markers_refresh(void) {
-    if (!g_markers_found) return 0;
-    marker_local_scan ls;
-    if (markers_scan_local(&ls) <= 0) return 0;
-    uint64_t old = g_markers_magic_addr;
-    markers_choose_from_scan(&ls, old, 1);
-    return g_markers_magic_addr != old;
 }
 
 int wd_markers_discover(void) {
-    /* Keep the scan pattern in read-only memory: a stack/global copy would be
-     * inside the RW range being scanned and would match itself. */
-    static const uint8_t magic_pat[4] = {0xde, 0xc0, 0xad, 0xde};
-    const wd_profile *profile = wd_profile_current();
-    if (profile->marker_table_magic != 0xdeadc0deU) {
-        wd_log_line("markers: profile magic 0x%x is not supported by this build",
-                    (unsigned)profile->marker_table_magic);
+    uint64_t magic_addr = 0, data = 0;
+    uint32_t size = 0, handle = 0;
+    if (!markers_resolve_table(&magic_addr, &data, &size, &handle)) {
+        wd_log_line("markers: live handle not resolved (anchor=0x%llx handle_offset=%lld)",
+                    (unsigned long long)g_markers_anchor,
+                    (long long)wd_profile_current()->marker_handle_offset);
         return 0;
     }
-    wd_markers_scan_ctx mx;
-    memset(&mx, 0, sizeof(mx));
-    wd_log_line("markers: scan start limit=0x%llx",
-                (unsigned long long)profile->map_fast_scan_limit);
-    wd_scan_memory(magic_pat, sizeof(magic_pat), profile->map_fast_scan_limit,
-                   wd_markers_magic_cb, &mx);
-    wd_log_line("markers: scan done found=%d abort=%d candidates=%d nodes=%d",
-                mx.found, mx.abort, mx.candidates, mx.nodes);
-    if (mx.found) return wd_markers_accept(&mx);
-    if (mx.abort) {
-        wd_log_line("markers: scan limit reached; keeping markers unavailable");
-    }
-    return 0;
+    g_markers_found = 1;
+    g_last_magic_addr = magic_addr;
+    g_last_handle = handle;
+    wd_log_line("markers table: handle=%u magic=0x%llx data=0x%llx size=0x%x",
+                (unsigned)handle, (unsigned long long)magic_addr,
+                (unsigned long long)data, size);
+    return 1;
 }
 
 int wd_markers_found(void) { return g_markers_found; }
 
 void wd_markers_mark_invalid(void) {
     g_markers_found = 0;
-    g_markers_seen_count = 0;
+    (void)g_last_magic_addr;
+    (void)g_last_handle;
 }

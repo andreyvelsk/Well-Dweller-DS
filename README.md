@@ -101,10 +101,12 @@ and the layered modules under `native/src/`:
   (falling back to the default profile and logging the actual hash);
 - finds the live globals block by profile signature, reads player coordinates,
   room map origin, saved room, currency and the clamped map marker;
-- locates the live `map_full` YYString and the live `_map_mark_wrapper`
-  marker table in the game process's memory using the profile's fast scan
-  range (no background full-range scans); marker discovery is enabled in the
-  bundled profile;
+- locates the live `map_full` YYString in the game process's memory using the
+  profile's fast scan range (no background full-range scans);
+- resolves the live `_map_mark_wrapper` DS map through the runtime handle at
+  `globals anchor + markers.handle_offset` and the GameMaker DS handle array
+  pointer from the profile (no magic-block guessing); marker discovery is
+  enabled in the bundled profile;
 - connects to DroidDeck's listening link on `127.0.0.1:27341`, sends the token
   as the first line, then a `hello` capability snapshot and live `state`,
   `map` and `markers` JSON lines (re-sending cached map/markers on reconnect);
@@ -277,8 +279,11 @@ synthetic test data.
 - Backend memory offsets/signatures are build-specific. The bundled profile
   targets Well Dweller 1.0 (v. 9.30.2026); a game update may require adding a
   new profile under `native/profiles/` and rebuilding `game/WINMM.dll`.
-- Marker discovery reads the live `_map_mark_wrapper` table from the game's
-  fast scan range (`markers.enabled: true` in the bundled profile).
+- Marker discovery resolves the live `_map_mark_wrapper` DS map through the
+  global handle and the GameMaker DS map registry (`markers.enabled: true` in
+  the bundled profile). It does not scan for `0xdeadc0de` blocks. If a future
+  build changes the DS handle layout or global offset, update the profile
+  (`handle_offset`, `ds_maps_ptr_addr`) or parsing code.
 - The backend ignores incoming commands; no `commands` permission is used.
 
 ## Credits and license

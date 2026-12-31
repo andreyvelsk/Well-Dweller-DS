@@ -8,8 +8,7 @@
 typedef enum {
     WD_HIGH_JOB_NONE = 0,
     WD_HIGH_JOB_ANCHOR,
-    WD_HIGH_JOB_MAP,
-    WD_HIGH_JOB_MARKERS
+    WD_HIGH_JOB_MAP
 } wd_high_job_kind;
 
 int wd_high_scan_active(void);

@@ -202,11 +202,21 @@ All layout constants come from the selected profile. For the bundled
   descriptor). It polls the RValue slots that point at the string's descriptor
   and increments `rev` whenever the mask changes. Profile `map.columns` (106
   for build 1.0) is sent as `cols` in the `map` message.
-- **`_map_mark_wrapper`**: live hash table, located by allocator header magic
-  from the profile (`markers.table_magic`, with `owner_offset` and
-  `data_offset`). The reader walks buckets, decodes each marker struct from
-  its 0x200-byte field hash table using the profile's `markers.field_ids`,
-  and emits the full marker list on first read and whenever any field changes.
+- **`_map_mark_wrapper`**: live DS map, resolved through the game's runtime
+  handle table (not by scanning memory for allocator magic):
+  - `A + markers.handle_offset` (anchor-relative, `96` for build 1.0) is an
+    RValue `kind=15` with payload `0x02000002_00000000 | handle`;
+  - `*(uint64_t *)markers.ds_maps_ptr_addr` (`0x1442e1180` for build 1.0)
+    points to the DS handle array; `array[handle]` gives a slot, `slot[0]`
+    gives a record, `record[0]` gives the table data pointer;
+  - `data_ptr - 0x18` must contain the allocator header
+    `table_magic_0000_size`; buckets start at `magic_addr + data_offset`.
+  The chain is resolved on every read, so table reallocation and handle
+  changes (save reload/new game) are followed automatically. Stale magic
+  blocks, hidden/teleport wrappers and save JSON maps in memory are ignored.
+  The reader walks buckets, decodes each marker struct from its 0x200-byte
+  field hash table using the profile's `markers.field_ids`, and emits the
+  full marker list on first read and whenever any field changes.
 
 Readiness and rescans:
 
@@ -216,8 +226,10 @@ Readiness and rescans:
 - If the first map scan selects a save snapshot (`rc = 1`), the worker
   re-scans up to 10 times every 2 seconds while `rc < 2` and switches to the
   live string when it appears.
-- The map object and marker table are re-discovered if their slots/table become
-  invalid (for example, after a room transition or reload).
+- The map object is re-discovered if its slots become invalid (for example,
+  after a room transition or reload). Marker reads re-resolve the live handle
+  and table pointer on every poll; only an invalid handle/table triggers
+  rediscovery.
 
 ### Scan ranges and address checks
 
@@ -267,8 +279,10 @@ A profile JSON contains everything that normally moves between game builds:
   bundled profile: stability over completeness — no background full-range
   scans);
 - `markers`: `enabled` (true in the bundled profile), `table_magic`,
-  `owner_offset`, `data_offset`, `min_table_size`, `size_alignment`,
-  `max_table_size`, `max_entries`, `field_ids`.
+  `handle_offset` (relative to globals anchor), `ds_maps_ptr_addr` (address in
+  `WellDweller.exe` `.data` holding the DS handle array pointer),
+  `data_offset`, `min_table_size`, `size_alignment`, `max_table_size`,
+  `max_entries`, `field_ids`.
 
 `native/gen_profiles.py` validates ranges and duplicates and generates
 `native/wd_profiles.h`. Run it directly with `--check` to validate profiles

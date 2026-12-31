@@ -47,7 +47,8 @@ typedef struct {
     int map_allow_full_scan;
     int markers_enabled;
     uint32_t marker_table_magic;
-    int64_t marker_owner_offset;
+    int64_t marker_handle_offset;
+    uint64_t marker_ds_maps_ptr_addr;
     int64_t marker_data_offset;
     uint32_t marker_min_table_size;
     uint32_t marker_max_table_size;
@@ -101,7 +102,8 @@ static const wd_profile WD_PROFILES[] = {
         0,
         1,
         3735929054U,
-        -24LL,
+        96LL,
+        5438837120ULL,
         40LL,
         4096U,
         262144U,
