@@ -12,8 +12,8 @@ string via `droiddeck.onMessage(fn)`.
   27341.
 - All messages are **complete snapshots** for their topic. Never treat a `map`
   or `markers` line as a diff.
-- Messages are produced by `native/well_dweller_proxy.c`; field-level details of
-  the memory reading are in [`native/README.md`](../native/README.md).
+- Messages are produced by the backend modules under `native/src/`; field-level
+  details of the memory reading are in [`native/README.md`](../native/README.md).
 
 There are four message types: `hello`, `state`, `map`, `markers`.
 

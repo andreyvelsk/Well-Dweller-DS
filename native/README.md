@@ -19,7 +19,12 @@ live in profiles under `native/profiles/`; see
 
 | Path | Purpose |
 | --- | --- |
-| `native/well_dweller_proxy.c` | Complete backend source (single C file, no dependencies beyond Win32/Winsock2). |
+| `native/well_dweller_proxy.c` | Thin DLL entry point (`DllMain`, starts the worker thread). |
+| `native/src/platform/` | Win32 layer: logging, memory reads, pattern scanning, loopback sockets, SHA-256, time. |
+| `native/src/game/` | Game memory layer: profile selection, GML RValues, globals block, player filter, `map_full`, markers. |
+| `native/src/protocol/` | JSON helpers and line builders for `hello`, `state`, `map`, `markers`. |
+| `native/src/app/` | Application layer: backend status, background full scans, worker loop. |
+| `native/src/winmm_proxy.c` | The six real WinMM exports imported by `WellDweller.exe`. |
 | `native/winmm_stubs.c` | Stub exports for the rest of the WinMM API so the DLL still loads if an updated game imports another entry point. |
 | `native/profiles/*.json` | Per-game-build memory layout profiles. |
 | `native/gen_profiles.py` | Validates `profiles/*.json` and generates `wd_profiles.h`. |
@@ -52,8 +57,9 @@ The script uses `x86_64-w64-mingw32-gcc` by default (override with
 
 ```sh
 x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -static-libgcc \
-  -Wl,--no-insert-timestamp \
-  -o native/WINMM.dll native/well_dweller_proxy.c native/winmm_stubs.c -lws2_32
+  -Wl,--no-insert-timestamp -I. -Isrc \
+  -o native/WINMM.dll native/well_dweller_proxy.c \
+  native/src/*/*.c native/src/winmm_proxy.c native/winmm_stubs.c -lws2_32
 cp -f native/WINMM.dll game/WINMM.dll
 ```
 
@@ -284,9 +290,8 @@ Typical update procedure after a game patch:
    map and markers, then commit the new JSON, `wd_profiles.h` and
    `game/WINMM.dll` and bump the package version.
 5. For a GameMaker engine upgrade that changes RValue/GC/hash-table layouts
-   or allocator magic semantics, the parsing code in
-   `well_dweller_proxy.c` also needs updating; the profile still centralizes
-   the constants.
+   or allocator magic semantics, the parsing code in `src/game/` also needs
+   updating; the profile still centralizes the constants.
 
 While the game is running, the log and `hello.status`/`capabilities` make it
 clear which stage failed: `waiting_for_game` (anchor not found),

@@ -38,7 +38,12 @@ profile, the waiting overlay shows a short hint to update the companion.
 ├── preview/
 │   └── sample.txt          synthetic protocol sample for desktop preview
 ├── native/
-│   ├── well_dweller_proxy.c  backend source (Win32 + Winsock2)
+│   ├── well_dweller_proxy.c  DLL entry point (DllMain)
+│   ├── src/platform/       Win32 layer: logs, memory, scanner, sockets, SHA-256
+│   ├── src/game/           memory model: profile, RValues, globals, player, map, markers
+│   ├── src/protocol/       JSON helpers and protocol line builders
+│   ├── src/app/            backend status, background scans, worker loop
+│   ├── src/winmm_proxy.c   six real WinMM exports
 │   ├── winmm_stubs.c       extra WinMM export stubs
 │   ├── profiles/           per-game-build memory layout profiles (JSON)
 │   ├── gen_profiles.py     generates wd_profiles.h from profiles/
@@ -70,7 +75,8 @@ profile, the waiting overlay shows a short hint to update the companion.
 
 ## Backend
 
-The backend is the `WINMM.dll` proxy in `native/well_dweller_proxy.c`:
+The backend is the `WINMM.dll` proxy built from `native/well_dweller_proxy.c`
+and the layered modules under `native/src/`:
 
 - exports the six WinMM functions imported by `WellDweller.exe`, plus stubs
   for the remaining common WinMM exports so an updated game that imports an
@@ -99,8 +105,8 @@ sh native/build.sh
 ```
 
 This script regenerates `native/wd_profiles.h` from `native/profiles/*.json`
-and compiles `native/well_dweller_proxy.c` together with `native/winmm_stubs.c`
-into `game/WINMM.dll`. The package payload `game/WINMM.dll` is committed so the
+and compiles `native/well_dweller_proxy.c`, the modules under `native/src/` and
+`native/winmm_stubs.c` into `game/WINMM.dll`. The package payload `game/WINMM.dll` is committed so the
 archive can be built without the toolchain; rebuild and commit it after
 changing the C source or a profile. Override the compiler with
 `MINGW_CC=/path/to/x86_64-w64-mingw32-gcc`.

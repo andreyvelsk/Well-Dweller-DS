@@ -5,7 +5,7 @@
  * reporting success (0 is MMSYSERR_NOERROR for MMRESULT functions).
  *
  * The six functions used by the current build keep their real
- * implementations in well_dweller_proxy.c.
+ * implementations in src/winmm_proxy.c.
  */
 #include <stdint.h>
 
