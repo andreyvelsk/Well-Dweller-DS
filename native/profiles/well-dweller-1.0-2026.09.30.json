@@ -54,7 +54,7 @@
     "enabled": true,
     "table_magic": "0xdeadc0de",
     "handle_offset": 96,
-    "ds_maps_ptr_addr": "0x1442e1180",
+    "ds_maps_ptr_rva": "0x42e1180",
     "data_offset": 40,
     "min_table_size": 4096,
     "size_alignment": 4096,

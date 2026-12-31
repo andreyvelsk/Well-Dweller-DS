@@ -5,8 +5,8 @@ __pycache__/
 venv/
 
 # Build outputs and release archives
-dist/
-game/
+/dist/
+/game/
 *.ddcompanion
 *.dll
 *.png

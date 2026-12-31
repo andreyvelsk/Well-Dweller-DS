@@ -25,6 +25,7 @@ void test_net_fail_next(int fail);
 const wd_profile *test_profile(void);
 wd_profile *test_profile_mut(void);
 void test_profile_set_player(uint64_t x_addr, uint64_t y_addr);
+void test_profile_set_image_base(uint64_t base);
 const char *test_last_log(void);
 
 #endif

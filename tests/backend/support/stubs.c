@@ -173,6 +173,8 @@ uint64_t wd_unix_ms(void) {
 static const char TEST_SHA[] =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+static uint64_t g_image_base = 0;
+
 static wd_profile g_profile = {
     .id = "test-profile",
     .display_name = "Test Profile",
@@ -211,7 +213,7 @@ static wd_profile g_profile = {
     .markers_enabled = 1,
     .marker_table_magic = 0xdeadc0deU,
     .marker_handle_offset = 96,
-    .marker_ds_maps_ptr_addr = 0,
+    .marker_ds_maps_ptr_rva = 0,
     .marker_data_offset = 40,
     .marker_min_table_size = 64,
     .marker_max_table_size = 256,
@@ -240,8 +242,13 @@ void test_profile_set_player(uint64_t x_addr, uint64_t y_addr) {
     g_profile.player_y = y_addr;
 }
 
+void test_profile_set_image_base(uint64_t base) {
+    g_image_base = base;
+}
+
 void wd_profile_select(void) {}
 const wd_profile *wd_profile_current(void) { return &g_profile; }
+uint64_t wd_profile_image_base(void) { return g_image_base; }
 int wd_profile_is_exact(void) { return 1; }
 const char *wd_profile_exe_sha256(void) { return TEST_SHA; }
 uint64_t wd_profile_exe_size(void) { return g_profile.exe_size; }

@@ -105,8 +105,8 @@ and the layered modules under `native/src/`:
   profile's fast scan range (no background full-range scans);
 - resolves the live `_map_mark_wrapper` DS map through the runtime handle at
   `globals anchor + markers.handle_offset` and the GameMaker DS handle array
-  pointer from the profile (no magic-block guessing); marker discovery is
-  enabled in the bundled profile;
+  pointer from the module base + profile RVA (no magic-block guessing);
+  marker discovery is enabled in the bundled profile;
 - connects to DroidDeck's listening link on `127.0.0.1:27341`, sends the token
   as the first line, then a `hello` capability snapshot and live `state`,
   `map` and `markers` JSON lines (re-sending cached map/markers on reconnect);
@@ -283,7 +283,7 @@ synthetic test data.
   global handle and the GameMaker DS map registry (`markers.enabled: true` in
   the bundled profile). It does not scan for `0xdeadc0de` blocks. If a future
   build changes the DS handle layout or global offset, update the profile
-  (`handle_offset`, `ds_maps_ptr_addr`) or parsing code.
+  (`handle_offset`, `ds_maps_ptr_rva`) or parsing code.
 - The backend ignores incoming commands; no `commands` permission is used.
 
 ## Credits and license

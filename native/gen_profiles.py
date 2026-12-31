@@ -141,7 +141,7 @@ def validate_profile(raw: dict, path: Path) -> dict:
     markers_enabled = bool(markers.get("enabled", True))
     marker_magic = parse_int(markers.get("table_magic"), f"{where}.markers.table_magic")
     handle_offset = parse_int(markers.get("handle_offset"), f"{where}.markers.handle_offset")
-    ds_maps_ptr_addr = parse_int(markers.get("ds_maps_ptr_addr"), f"{where}.markers.ds_maps_ptr_addr")
+    ds_maps_ptr_rva = parse_int(markers.get("ds_maps_ptr_rva"), f"{where}.markers.ds_maps_ptr_rva")
     data_offset = parse_int(markers.get("data_offset"), f"{where}.markers.data_offset")
     max_table = parse_int(markers.get("max_table_size"), f"{where}.markers.max_table_size")
     min_table = parse_int(markers.get("min_table_size"), f"{where}.markers.min_table_size")
@@ -161,8 +161,8 @@ def validate_profile(raw: dict, path: Path) -> dict:
         fail(f"{where}.markers.max_entries out of range")
     if handle_offset < read_start or handle_offset + 16 > read_start + read_length:
         fail(f"{where}.markers.handle_offset outside globals read span")
-    if ds_maps_ptr_addr < 0x10000 or ds_maps_ptr_addr >= 0x7FFFFFFF0000:
-        fail(f"{where}.markers.ds_maps_ptr_addr out of range")
+    if ds_maps_ptr_rva < 0x10000 or ds_maps_ptr_rva >= 0x100000000:
+        fail(f"{where}.markers.ds_maps_ptr_rva out of range")
     if data_offset <= 0:
         fail(f"{where}.markers.data_offset must be positive")
     fids_in = markers.get("field_ids") or {}
@@ -207,7 +207,7 @@ def validate_profile(raw: dict, path: Path) -> dict:
         "markers_enabled": markers_enabled,
         "marker_magic": marker_magic,
         "handle_offset": handle_offset,
-        "ds_maps_ptr_addr": ds_maps_ptr_addr,
+        "ds_maps_ptr_rva": ds_maps_ptr_rva,
         "data_offset": data_offset,
         "max_table": max_table,
         "min_table": min_table,
@@ -269,7 +269,7 @@ def emit_header(profiles: list[dict]) -> str:
         "    int markers_enabled;",
         "    uint32_t marker_table_magic;",
         "    int64_t marker_handle_offset;",
-        "    uint64_t marker_ds_maps_ptr_addr;",
+        "    uint64_t marker_ds_maps_ptr_rva;",
         "    int64_t marker_data_offset;",
         "    uint32_t marker_min_table_size;",
         "    uint32_t marker_max_table_size;",
@@ -339,7 +339,7 @@ def emit_header(profiles: list[dict]) -> str:
             f"        {1 if p['markers_enabled'] else 0},",
             f"        {p['marker_magic']}U,",
             f"        {p['handle_offset']}LL,",
-            f"        {p['ds_maps_ptr_addr']}ULL,",
+            f"        {p['ds_maps_ptr_rva']}ULL,",
             f"        {p['data_offset']}LL,",
             f"        {p['min_table']}U,",
             f"        {p['max_table']}U,",

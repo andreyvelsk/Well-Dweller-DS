@@ -711,7 +711,7 @@ static uint64_t g_marker_array = 0;
 
 /* Model the real GameMaker DS map runtime layout:
  *   anchor + marker_handle_offset -> RValue kind 15 with handle in payload
- *   *marker_ds_maps_ptr_addr      -> handle array
+ *   *(image_base + marker_ds_maps_ptr_rva) -> handle array
  *   array[handle]                 -> slot { record, ... }
  *   record[0]                     -> table data pointer (magic + 0x18)
  * Stale magic blocks remain in memory but are not reachable via the handle. */
@@ -721,7 +721,8 @@ static void marker_registry_init(void) {
     g_marker_array = test_mem_alloc(512 * 8, 8);
     test_mem_write_u64(g_marker_ptr_addr, g_marker_array);
     test_profile_mut()->marker_handle_offset = 96;
-    test_profile_mut()->marker_ds_maps_ptr_addr = g_marker_ptr_addr;
+    test_profile_set_image_base(TEST_MEM_BASE);
+    test_profile_mut()->marker_ds_maps_ptr_rva = g_marker_ptr_addr - TEST_MEM_BASE;
     wd_markers_set_anchor(g_marker_anchor);
 }
 

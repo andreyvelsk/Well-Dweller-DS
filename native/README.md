@@ -206,9 +206,9 @@ All layout constants come from the selected profile. For the bundled
   handle table (not by scanning memory for allocator magic):
   - `A + markers.handle_offset` (anchor-relative, `96` for build 1.0) is an
     RValue `kind=15` with payload `0x02000002_00000000 | handle`;
-  - `*(uint64_t *)markers.ds_maps_ptr_addr` (`0x1442e1180` for build 1.0)
-    points to the DS handle array; `array[handle]` gives a slot, `slot[0]`
-    gives a record, `record[0]` gives the table data pointer;
+  - `*(uint64_t *)(main_module_base + markers.ds_maps_ptr_rva)` (`0x42e1180`
+    for build 1.0) points to the DS handle array; `array[handle]` gives a
+    slot, `slot[0]` gives a record, `record[0]` gives the table data pointer;
   - `data_ptr - 0x18` must contain the allocator header
     `table_magic_0000_size`; buckets start at `magic_addr + data_offset`.
   The chain is resolved on every read, so table reallocation and handle
@@ -279,8 +279,9 @@ A profile JSON contains everything that normally moves between game builds:
   bundled profile: stability over completeness — no background full-range
   scans);
 - `markers`: `enabled` (true in the bundled profile), `table_magic`,
-  `handle_offset` (relative to globals anchor), `ds_maps_ptr_addr` (address in
-  `WellDweller.exe` `.data` holding the DS handle array pointer),
+  `handle_offset` (relative to globals anchor), `ds_maps_ptr_rva` (RVA in
+  `WellDweller.exe` `.data` holding the DS handle array pointer; added to the
+  runtime main module base),
   `data_offset`, `min_table_size`, `size_alignment`, `max_table_size`,
   `max_entries`, `field_ids`.
 

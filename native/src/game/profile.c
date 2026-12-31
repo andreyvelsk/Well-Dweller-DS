@@ -6,6 +6,7 @@
 
 static const wd_profile *g_profile = &WD_PROFILES[0];
 static int g_profile_exact = 0;
+static uint64_t g_image_base = 0;
 static uint64_t g_player_x_addr = 0;
 static uint64_t g_player_y_addr = 0;
 static char g_exe_sha256[65];
@@ -82,10 +83,10 @@ void wd_profile_select(void) {
     g_profile = chosen;
     g_profile_exact = exact;
 
-    uint64_t image_base = (uint64_t)(uintptr_t)GetModuleHandleA(NULL);
+    g_image_base = (uint64_t)(uintptr_t)GetModuleHandleA(NULL);
     if (g_profile->player_base == WD_PLAYER_BASE_IMAGE) {
-        g_player_x_addr = image_base + g_profile->player_x;
-        g_player_y_addr = image_base + g_profile->player_y;
+        g_player_x_addr = g_image_base + g_profile->player_x;
+        g_player_y_addr = g_image_base + g_profile->player_y;
     } else {
         g_player_x_addr = g_profile->player_x;
         g_player_y_addr = g_profile->player_y;
@@ -104,6 +105,7 @@ void wd_profile_select(void) {
 }
 
 const wd_profile *wd_profile_current(void) { return g_profile; }
+uint64_t wd_profile_image_base(void) { return g_image_base; }
 int wd_profile_is_exact(void) { return g_profile_exact; }
 const char *wd_profile_exe_sha256(void) { return g_exe_sha256; }
 uint64_t wd_profile_exe_size(void) { return g_exe_size; }

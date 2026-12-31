@@ -12,7 +12,7 @@
  *
  *   globals anchor + profile->marker_handle_offset
  *       : RValue kind 15, payload = 0x02000002_00000000 | handle
- *   *(uint64_t *)(profile->marker_ds_maps_ptr_addr)
+ *   *(uint64_t *)(module_base + profile->marker_ds_maps_ptr_rva)
  *       : pointer to the DS handle array
  *   array[handle]
  *       : slot object; slot[0] = record pointer
@@ -149,7 +149,8 @@ static int markers_resolve_table(uint64_t *out_magic, uint64_t *out_data,
     if (handle > 0x100000U) return 0;
 
     uint64_t array = 0;
-    if (!wd_rpm(profile->marker_ds_maps_ptr_addr, &array, 8)) return 0;
+    uint64_t ds_maps_ptr = wd_profile_image_base() + profile->marker_ds_maps_ptr_rva;
+    if (!wd_rpm(ds_maps_ptr, &array, 8)) return 0;
     if (!wd_ptr_ok(array)) return 0;
     uint64_t slot = 0;
     if (!wd_rpm(array + (uint64_t)handle * 8ULL, &slot, 8)) return 0;
