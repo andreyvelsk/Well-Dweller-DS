@@ -11,4 +11,5 @@ game/
 *.dll
 *.png
 *.webp
+tests/backend/.build/
 

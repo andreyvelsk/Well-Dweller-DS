@@ -1,0 +1,10 @@
+{
+  "name": "well-dweller-companion",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:frontend && npm run test:backend",
+    "test:frontend": "node --test tests/frontend/*.test.js",
+    "test:backend": "sh tests/backend/run.sh"
+  }
+}

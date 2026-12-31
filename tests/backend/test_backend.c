@@ -1,0 +1,1223 @@
+#include "common.h"
+#include "support/stubs.h"
+#include "protocol/json.h"
+#include "protocol/messages.h"
+#include "app/backend.h"
+#include "game/globals.h"
+#include "game/map.h"
+#include "game/markers.h"
+#include "game/player.h"
+#include "game/rvalue.h"
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CK(cond) do { \
+    g_checks++; \
+    if (!(cond)) { \
+        g_failures++; \
+        fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+#define CK_INT(actual, expected) do { \
+    long long a_ = (long long)(actual); \
+    long long e_ = (long long)(expected); \
+    g_checks++; \
+    if (a_ != e_) { \
+        g_failures++; \
+        fprintf(stderr, "  FAIL %s:%d: %s == %lld, expected %lld\n", \
+                __FILE__, __LINE__, #actual, a_, e_); \
+    } \
+} while (0)
+
+static void ck_str(const char *label, const char *actual, const char *expected) {
+    g_checks++;
+    if (!actual || strcmp(actual, expected) != 0) {
+        g_failures++;
+        fprintf(stderr, "  FAIL %s: got [%s], expected [%s]\n",
+                label, actual ? actual : "(null)", expected);
+    }
+}
+
+static void ck_contains(const char *label, const char *haystack, const char *needle) {
+    g_checks++;
+    if (!haystack || !strstr(haystack, needle)) {
+        g_failures++;
+        fprintf(stderr, "  FAIL %s: missing [%s] in [%s]\n",
+                label, needle, haystack ? haystack : "(null)");
+    }
+}
+
+static void ck_double(double actual, double expected) {
+    g_checks++;
+    if (fabs(actual - expected) > 1e-9) {
+        g_failures++;
+        fprintf(stderr, "  FAIL double: got %.17g, expected %.17g\n", actual, expected);
+    }
+}
+
+static void put_desc(uint64_t desc, uint64_t chars, uint32_t rc, uint32_t len) {
+    test_mem_write_u64(desc, chars);
+    test_mem_write_u32(desc + 8, rc);
+    test_mem_write_u32(desc + 12, len);
+}
+
+static uint64_t make_gm_string_len(const char *s, size_t len) {
+    uint64_t chars = test_mem_alloc(len ? len : 1, 8);
+    if (len) test_mem_write(chars, s, len);
+    uint64_t desc = test_mem_alloc(16, 8);
+    put_desc(desc, chars, 1, (uint32_t)len);
+    return desc;
+}
+
+static uint64_t make_gm_string(const char *s) {
+    return make_gm_string_len(s, strlen(s));
+}
+
+static void make_rv_string_at(uint64_t addr, const char *s) {
+    uint64_t desc = make_gm_string(s);
+    test_mem_write_u64(addr, desc);
+    test_mem_write_u32(addr + 8, 0);
+    test_mem_write_u32(addr + 12, 1);
+}
+
+static void make_rv_real_at(uint64_t addr, double v) {
+    test_mem_write_double(addr, v);
+    test_mem_write_u32(addr + 8, 0);
+    test_mem_write_u32(addr + 12, 0);
+}
+
+static void make_rv_bool_at(uint64_t addr, int b) {
+    test_mem_write_u64(addr, b ? 1ULL : 0ULL);
+    test_mem_write_u32(addr + 8, 0);
+    test_mem_write_u32(addr + 12, 13);
+}
+
+/* ------------------------------------------------------------------ JSON */
+
+static void test_json(void) {
+    char buf[64];
+
+    CK_INT(wd_fmt_double(buf, sizeof(buf), 1.5), 1);
+    ck_str("fmt 1.5", buf, "1.5");
+    CK_INT(wd_fmt_double(buf, sizeof(buf), -12.25), 1);
+    ck_str("fmt -12.25", buf, "-12.25");
+    CK_INT(wd_fmt_double(buf, sizeof(buf), 0.0), 1);
+    ck_str("fmt 0", buf, "0");
+    CK_INT(wd_fmt_double(buf, sizeof(buf), NAN), 0);
+    CK_INT(wd_fmt_double(buf, sizeof(buf), INFINITY), 0);
+    CK_INT(wd_fmt_double(buf, sizeof(buf), -INFINITY), 0);
+    CK_INT(wd_fmt_double(buf, sizeof(buf), 1e301), 0);
+    CK_INT(wd_fmt_double(buf, sizeof(buf), -1e301), 0);
+
+    wd_json_double_or_null(buf, sizeof(buf), 1, 2.5);
+    ck_str("json 2.5", buf, "2.5");
+    wd_json_double_or_null(buf, sizeof(buf), 0, 2.5);
+    ck_str("json missing", buf, "null");
+    wd_json_double_or_null(buf, sizeof(buf), 1, NAN);
+    ck_str("json nan", buf, "null");
+    wd_json_double_or_null(buf, sizeof(buf), 1, 1e301);
+    ck_str("json huge", buf, "null");
+
+    CK(wd_fnv1a64((const uint8_t *)"", 0) == 0xcbf29ce484222325ULL);
+    CK(wd_fnv1a64((const uint8_t *)"a", 1) == 0xaf63dc4c8601ec8cULL);
+    CK(wd_fnv1a64((const uint8_t *)"hello", 5) == 0xa430d84680aabd0bULL);
+    CK(wd_fnv1a64((const uint8_t *)"012", 3) == 0x4e7b6a181d5dda58ULL);
+
+    char out[32];
+    size_t pos = 0;
+    out[0] = 0;
+    CK_INT(wd_app_fmt(out, sizeof(out), &pos, "%s=%d", "x", 42), 1);
+    ck_str("app_fmt first", out, "x=42");
+    CK_INT(pos, 4);
+    CK_INT(wd_app_fmt(out, sizeof(out), &pos, ",%s", "y"), 1);
+    ck_str("app_fmt second", out, "x=42,y");
+    CK_INT(pos, 6);
+    size_t before = pos;
+    CK_INT(wd_app_fmt(out, sizeof(out), &pos, "%s",
+                      ",1234567890123456789012345678901234567890"), 0);
+    CK_INT(pos, before);
+}
+
+/* ---------------------------------------------------------------- RValue */
+
+static void test_rvalue(void) {
+    uint8_t rv[16];
+    memset(rv, 0, sizeof(rv));
+    uint64_t payload = 0;
+    uint32_t kind = 0;
+    uint64_t p = 0x1122334455667788ULL;
+    uint32_t k = 0x01000005U;
+    memcpy(rv, &p, 8);
+    memcpy(rv + 12, &k, 4);
+    CK_INT(wd_rv_kind(rv, &payload, &kind), 1);
+    CK(payload == p);
+    CK_INT(kind, 5);
+    CK_INT(wd_rv_kind(rv, &payload, NULL), 1);
+
+    test_mem_reset();
+    uint64_t rvAddr = test_mem_alloc(16, 8);
+    make_rv_string_at(rvAddr, "AN_04");
+    const uint8_t *rvBytes = test_mem_at(rvAddr, 16);
+    char out[32];
+    CK_INT(wd_parse_rv_str(rvBytes, out, sizeof(out)), 1);
+    ck_str("parse_rv_str", out, "AN_04");
+    CK_INT(wd_rv_string_at(rvAddr, out, sizeof(out)), 1);
+    ck_str("rv_string_at", out, "AN_04");
+
+    // Bad t/f flags.
+    uint64_t bad = test_mem_alloc(16, 8);
+    uint64_t desc = make_gm_string("AB");
+    test_mem_write_u64(bad, desc);
+    test_mem_write_u32(bad + 8, 1);
+    test_mem_write_u32(bad + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(bad, 16), out, sizeof(out)), 0);
+    test_mem_write_u32(bad + 8, 0);
+    test_mem_write_u32(bad + 12, 2);
+    CK_INT(wd_parse_rv_str(test_mem_at(bad, 16), out, sizeof(out)), 0);
+
+    // Invalid string pointer.
+    uint64_t badPtr = test_mem_alloc(16, 8);
+    test_mem_write_u64(badPtr, 0x10ULL);
+    test_mem_write_u32(badPtr + 8, 0);
+    test_mem_write_u32(badPtr + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(badPtr, 16), out, sizeof(out)), 0);
+
+    // Zero / too-long descriptor lengths.
+    uint64_t chars = test_mem_alloc(8, 8);
+    test_mem_write(chars, "AB", 2);
+    uint64_t zeroLenDesc = test_mem_alloc(16, 8);
+    put_desc(zeroLenDesc, chars, 1, 0);
+    uint64_t longLenDesc = test_mem_alloc(16, 8);
+    put_desc(longLenDesc, chars, 1, 65);
+    uint64_t rvZero = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvZero, zeroLenDesc);
+    test_mem_write_u32(rvZero + 8, 0);
+    test_mem_write_u32(rvZero + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(rvZero, 16), out, sizeof(out)), 0);
+    uint64_t rvLong = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvLong, longLenDesc);
+    test_mem_write_u32(rvLong + 8, 0);
+    test_mem_write_u32(rvLong + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(rvLong, 16), out, sizeof(out)), 0);
+
+    // Invalid characters truncate parse_rv_str but reject rv_string_at.
+    uint64_t weirdChars = test_mem_alloc(8, 8);
+    test_mem_write(weirdChars, "A\"B", 3);
+    uint64_t weirdDesc = test_mem_alloc(16, 8);
+    put_desc(weirdDesc, weirdChars, 1, 3);
+    uint64_t rvWeird = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvWeird, weirdDesc);
+    test_mem_write_u32(rvWeird + 8, 0);
+    test_mem_write_u32(rvWeird + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(rvWeird, 16), out, sizeof(out)), 1);
+    ck_str("parse truncates", out, "A");
+    CK_INT(wd_rv_string_at(rvWeird, out, sizeof(out)), 0);
+
+    uint64_t badChars = test_mem_alloc(8, 8);
+    test_mem_write(badChars, "\"B", 2);
+    uint64_t badCharsDesc = test_mem_alloc(16, 8);
+    put_desc(badCharsDesc, badChars, 1, 2);
+    uint64_t rvBadChars = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvBadChars, badCharsDesc);
+    test_mem_write_u32(rvBadChars + 8, 0);
+    test_mem_write_u32(rvBadChars + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(rvBadChars, 16), out, sizeof(out)), 0);
+
+    // rv_string_at rejects wrong kind, empty length and len >= 128.
+    uint64_t wrongKind = test_mem_alloc(16, 8);
+    test_mem_write_u64(wrongKind, desc);
+    test_mem_write_u32(wrongKind + 8, 0);
+    test_mem_write_u32(wrongKind + 12, 0);
+    CK_INT(wd_rv_string_at(wrongKind, out, sizeof(out)), 0);
+    uint64_t emptyDesc = make_gm_string_len("", 0);
+    uint64_t rvEmpty = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvEmpty, emptyDesc);
+    test_mem_write_u32(rvEmpty + 8, 0);
+    test_mem_write_u32(rvEmpty + 12, 1);
+    CK_INT(wd_rv_string_at(rvEmpty, out, sizeof(out)), 0);
+    uint64_t bigDesc = test_mem_alloc(16, 8);
+    put_desc(bigDesc, chars, 1, 128);
+    uint64_t rvBig = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvBig, bigDesc);
+    test_mem_write_u32(rvBig + 8, 0);
+    test_mem_write_u32(rvBig + 12, 1);
+    CK_INT(wd_rv_string_at(rvBig, out, sizeof(out)), 0);
+
+    // Real values.
+    uint64_t realRv = test_mem_alloc(16, 8);
+    make_rv_real_at(realRv, -12.5);
+    double d = 0;
+    CK_INT(wd_rv_real_at(realRv, &d), 1);
+    ck_double(d, -12.5);
+    test_mem_write_u32(realRv + 12, 1);
+    CK_INT(wd_rv_real_at(realRv, &d), 0);
+    make_rv_real_at(realRv, NAN);
+    CK_INT(wd_rv_real_at(realRv, &d), 0);
+
+    // Bool values: kind 13 payload, or kind 0 real.
+    uint64_t boolRv = test_mem_alloc(16, 8);
+    int b = 0;
+    make_rv_bool_at(boolRv, 1);
+    CK_INT(wd_rv_bool_at(boolRv, &b), 1);
+    CK_INT(b, 1);
+    make_rv_bool_at(boolRv, 0);
+    CK_INT(wd_rv_bool_at(boolRv, &b), 1);
+    CK_INT(b, 0);
+    make_rv_real_at(boolRv, 2.5);
+    CK_INT(wd_rv_bool_at(boolRv, &b), 1);
+    CK_INT(b, 1);
+    make_rv_real_at(boolRv, 0.0);
+    CK_INT(wd_rv_bool_at(boolRv, &b), 1);
+    CK_INT(b, 0);
+    make_rv_real_at(boolRv, NAN);
+    CK_INT(wd_rv_bool_at(boolRv, &b), 0);
+    test_mem_write_u64(boolRv, 1);
+    test_mem_write_u32(boolRv + 12, 7);
+    CK_INT(wd_rv_bool_at(boolRv, &b), 0);
+}
+
+/* ---------------------------------------------------------------- Player */
+
+static void test_player_read_raw(void) {
+    test_mem_reset();
+    uint64_t a = test_mem_alloc(24, 8);
+    test_mem_write_double(a, 100.5);
+    test_mem_write_double(a + 16, 200.25);
+    test_profile_set_player(a, a + 16);
+    double x = 0, y = 0;
+    CK_INT(wd_player_read_raw(&x, &y), 1);
+    ck_double(x, 100.5);
+    ck_double(y, 200.25);
+
+    uint64_t bx = test_mem_alloc(8, 8);
+    uint64_t by = test_mem_alloc(8, 8);
+    test_mem_write_double(bx, -7.5);
+    test_mem_write_double(by, 8.25);
+    test_profile_set_player(bx, by);
+    CK_INT(wd_player_read_raw(&x, &y), 1);
+    ck_double(x, -7.5);
+    ck_double(y, 8.25);
+
+    test_profile_set_player(0, 0);
+    CK_INT(wd_player_read_raw(&x, &y), 0);
+    test_profile_set_player(0, by);
+    CK_INT(wd_player_read_raw(&x, &y), 0);
+
+    test_profile_set_player(0x20000000ULL, 0x20000000ULL);
+    CK_INT(wd_player_read_raw(&x, &y), 0);
+
+    uint64_t nx = test_mem_alloc(8, 8);
+    uint64_t ny = test_mem_alloc(8, 8);
+    test_mem_write_double(nx, NAN);
+    test_mem_write_double(ny, 1.0);
+    test_profile_set_player(nx, ny);
+    CK_INT(wd_player_read_raw(&x, &y), 0);
+    CK_INT(wd_player_read_raw(NULL, &y), 0);
+    CK_INT(wd_player_read_raw(&x, NULL), 0);
+}
+
+static void test_player_filter(void) {
+    double ox = 0, oy = 0;
+
+    CK_INT(wd_player_filter(100, 200, 1, 10, 20, &ox, &oy), 1);
+    ck_double(ox, 100);
+    ck_double(oy, 200);
+
+    // Zero spike with the same origin repeats the last good position.
+    CK_INT(wd_player_filter(0, 0, 1, 10, 20, &ox, &oy), 1);
+    ck_double(ox, 100);
+    ck_double(oy, 200);
+
+    // Zero spike with no origin info also repeats the last position.
+    CK_INT(wd_player_filter(0, 0, 0, 0, 0, &ox, &oy), 1);
+    ck_double(ox, 100);
+    ck_double(oy, 200);
+
+    // Origin change makes a zero pair valid (room transition).
+    CK_INT(wd_player_filter(0, 0, 1, 50, 20, &ox, &oy), 1);
+    ck_double(ox, 0);
+    ck_double(oy, 0);
+
+    double lx = 0, ly = 0;
+    CK_INT(wd_player_filter_last(&lx, &ly), 1);
+    ck_double(lx, 0);
+    ck_double(ly, 0);
+
+    CK_INT(wd_player_filter(12, 34, 0, 0, 0, &ox, &oy), 1);
+    ck_double(ox, 12);
+    ck_double(oy, 34);
+    CK_INT(wd_player_filter(0, 0, 0, 0, 0, &ox, &oy), 1);
+    ck_double(ox, 12);
+    ck_double(oy, 34);
+    CK_INT(wd_player_filter_last(&lx, &ly), 1);
+    ck_double(lx, 12);
+    ck_double(ly, 34);
+}
+
+/* --------------------------------------------------------------- Globals */
+
+static void write_anchor_checks(uint64_t anchor) {
+    const wd_profile *p = test_profile();
+    test_mem_write_u64(anchor + (uint64_t)p->globals_sig_offset, p->globals_sig_value);
+    for (int i = 0; i < p->globals_check_count; i++) {
+        uint64_t off = (uint64_t)p->globals_checks[i].offset;
+        test_mem_write_u64(anchor + off, p->globals_checks[i].value);
+    }
+}
+
+static void test_globals_anchor(void) {
+    test_mem_reset();
+    uint64_t anchor = TEST_MEM_BASE + 0x1000;
+    write_anchor_checks(anchor);
+
+    uint64_t sig = test_profile()->globals_sig_value;
+    uint64_t hitAddr = anchor + (uint64_t)test_profile()->globals_sig_offset;
+    const uint8_t *hit = test_mem_at(hitAddr, 8);
+    wd_anchor_ctx ac = {0, 0};
+    wd_globals_anchor_cb(hitAddr, hit, 0, &ac);
+    CK_INT(ac.found, 1);
+    CK(ac.addr == anchor);
+
+    // Once found, later callbacks are ignored.
+    ac.addr = 777;
+    wd_globals_anchor_cb(anchor + 64, test_mem_at(anchor + 64, 8), 0, &ac);
+    CK(ac.found == 1 && ac.addr == 777);
+
+    // A bad check value rejects the anchor.
+    test_mem_reset();
+    write_anchor_checks(anchor);
+    test_mem_write_u64(anchor + 32, 0);
+    ac.found = 0;
+    ac.addr = 0;
+    wd_globals_anchor_cb(anchor, test_mem_at(anchor, 8), 0, &ac);
+    CK_INT(ac.found, 0);
+
+    // Bad signature also rejects.
+    test_mem_reset();
+    write_anchor_checks(anchor);
+    test_mem_write_u64(anchor, 123);
+    ac.found = 0;
+    wd_globals_anchor_cb(anchor, test_mem_at(anchor, 8), 0, &ac);
+    CK_INT(ac.found, 0);
+
+    // locate_low scans memory for the signature.
+    test_mem_reset();
+    uint64_t anchor2 = TEST_MEM_BASE + 0x20000;
+    write_anchor_checks(anchor2);
+    uint64_t found = wd_globals_locate_low();
+    CK(found == anchor2);
+
+    test_mem_reset();
+    CK(wd_globals_locate_low() == 0);
+    (void)sig;
+}
+
+static void test_globals_block_and_ready(void) {
+    test_mem_reset();
+    const wd_profile *p = test_profile();
+    uint64_t anchor = TEST_MEM_BASE + 0x4000;
+
+    CK(wd_globals_block_offset(p->globals_currency_offset) == 0);
+    CK(wd_globals_block_offset(p->globals_gametime_offset) == 432);
+    CK(wd_globals_block_offset(p->globals_saved_room_offset) == 480);
+    CK(wd_globals_block_offset(p->globals_origin_x_offset) == 576);
+    CK(wd_globals_block_offset(p->globals_clamped_x_offset) == 624);
+
+    for (int i = 0; i < 640; i++) {
+        uint8_t v = (uint8_t)(i & 0xff);
+        test_mem_write(anchor + p->globals_read_start + i, &v, 1);
+    }
+    uint8_t out[640];
+    memset(out, 0, sizeof(out));
+    CK_INT(wd_globals_read_block(anchor, out, sizeof(out)), 1);
+    for (int i = 0; i < 640; i++) CK_INT(out[i], i & 0xff);
+    CK_INT(wd_globals_read_block(anchor, out, 639), 0);
+    test_mem_write_u64(anchor + (uint64_t)p->globals_gametime_offset, 1234);
+    CK_INT(wd_globals_read_block(anchor, out, 640), 1);
+    CK_INT(out[432], (uint8_t)(1234 & 0xff));
+
+    // state_ready requires player, gametime and origin, saved_room optional.
+    test_mem_reset();
+    test_profile_set_player(0, 0);
+    uint64_t px = test_mem_alloc(8, 8);
+    uint64_t py = test_mem_alloc(8, 8);
+    test_profile_set_player(px, py);
+    test_mem_write_double(px, 2560.0);
+    test_mem_write_double(py, 1440.0);
+    test_mem_write_double(anchor + p->globals_gametime_offset, 100.0);
+    test_mem_write_double(anchor + p->globals_origin_y_offset, 20.0);
+    test_mem_write_double(anchor + p->globals_origin_x_offset, 10.0);
+    make_rv_string_at(anchor + p->globals_saved_room_offset, "AN_04");
+    char room[40];
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 1);
+    ck_str("state_ready room", room, "AN_04");
+    CK_INT(wd_globals_state_ready(anchor, NULL, 0), 1);
+
+    // Missing room is tolerated and yields an empty string.
+    uint64_t savedRoom = anchor + (uint64_t)p->globals_saved_room_offset;
+    memset(room, 'x', sizeof(room));
+    room[0] = 'x';
+    // Wipe the 16-byte RValue.
+    uint8_t zeros[16] = {0};
+    test_mem_write(savedRoom, zeros, sizeof(zeros));
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 1);
+    ck_str("state_ready no room", room, "");
+
+    // Gametime must be > 0 and bounded.
+    test_mem_write_double(anchor + p->globals_gametime_offset, 0.0);
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 0);
+    test_mem_write_double(anchor + p->globals_gametime_offset, 1e12 + 1.0);
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 0);
+
+    // Origin out of range is rejected.
+    test_mem_write_double(anchor + p->globals_gametime_offset, 100.0);
+    test_mem_write_double(anchor + p->globals_origin_x_offset, 2e7);
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 0);
+    test_mem_write_double(anchor + p->globals_origin_x_offset, 10.0);
+
+    // Player zero or out of range is rejected.
+    test_mem_write_double(px, 0.0);
+    test_mem_write_double(py, 0.0);
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 0);
+    test_mem_write_double(px, 2e7);
+    test_mem_write_double(py, 1440.0);
+    CK_INT(wd_globals_state_ready(anchor, room, sizeof(room)), 0);
+}
+
+/* ------------------------------------------------------------------- Map */
+
+static uint64_t make_map_string(uint32_t rc, const char *mask, uint64_t *out_desc) {
+    uint64_t len = test_profile()->map_len;
+    uint64_t buf = test_mem_alloc((size_t)len, 8);
+    test_mem_write(buf, mask, (size_t)len);
+    uint64_t desc = test_mem_alloc(16, 8);
+    put_desc(desc, buf, rc, (uint32_t)len);
+    if (out_desc) *out_desc = desc;
+    return buf;
+}
+
+static void make_map_slot(uint64_t slot, uint64_t desc) {
+    test_mem_write_u64(slot, desc);
+    test_mem_write_u32(slot + 8, 0);
+    test_mem_write_u32(slot + 12, 1);
+}
+
+static void feed_map_cand(wd_map_cand *mc, uint64_t desc) {
+    uint64_t hitAddr = desc + 12;
+    wd_map_cand_cb(hitAddr, test_mem_at(hitAddr, 1), 0, mc);
+}
+
+static void test_map_candidates(void) {
+    test_mem_reset();
+
+    wd_map_cand mc;
+    CK_INT(wd_map_cand_init(&mc), 1);
+    CK(mc.data != NULL && mc.scratch != NULL);
+    CK_INT(mc.found, 0);
+    wd_map_cand_reset(&mc);
+    CK_INT(mc.found, 0);
+
+    uint64_t desc1 = 0;
+    make_map_string(1, "2200000000000000", &desc1);
+    feed_map_cand(&mc, desc1);
+    CK_INT(mc.found, 1);
+    CK_INT(mc.nz, 2);
+    CK_INT(mc.rc, 1);
+    CK(mc.desc == desc1);
+    CK(memcmp(mc.data, "2200000000000000", 16) == 0);
+
+    // Invalid candidates are ignored.
+    uint64_t unalignedHit = desc1 + 4 + 12;
+    wd_map_cand_cb(unalignedHit, test_mem_at(unalignedHit, 1), 0, &mc);
+    CK(mc.desc == desc1);
+
+    uint64_t badMaskDesc = 0;
+    make_map_string(1, "2230000000000000", &badMaskDesc);
+    feed_map_cand(&mc, badMaskDesc);
+    CK(mc.desc == desc1);
+
+    uint64_t badRcDesc = 0;
+    make_map_string(64, "2222222222222222", &badRcDesc);
+    feed_map_cand(&mc, badRcDesc);
+    CK(mc.desc == desc1);
+
+    uint64_t badLenBuf = test_mem_alloc(16, 8);
+    test_mem_write(badLenBuf, "2222222222222222", 16);
+    uint64_t badLenDesc = test_mem_alloc(16, 8);
+    put_desc(badLenDesc, badLenBuf, 1, 15);
+    feed_map_cand(&mc, badLenDesc);
+    CK(mc.desc == desc1);
+
+    // Higher non-zero count wins even with lower rc.
+    uint64_t desc2 = 0;
+    make_map_string(1, "2220000000000000", &desc2);
+    feed_map_cand(&mc, desc2);
+    CK(mc.desc == desc2);
+    CK_INT(mc.nz, 3);
+
+    // Equal nz: higher refcount wins.
+    uint64_t descHighRc = 0;
+    make_map_string(2, "1112220000000000", &descHighRc);
+    feed_map_cand(&mc, descHighRc);
+    CK(mc.desc == descHighRc);
+    CK_INT(mc.rc, 2);
+
+    // Equal nz and rc: lower descriptor address wins.
+    uint64_t descFirst = 0, descSecond = 0;
+    make_map_string(2, "2220000000000000", &descFirst);
+    make_map_string(2, "2220000000000000", &descSecond);
+    wd_map_cand_reset(&mc);
+    feed_map_cand(&mc, descSecond);
+    CK(mc.desc == descSecond);
+    feed_map_cand(&mc, descFirst);
+    CK(mc.desc == descFirst);
+
+    // Chunk-relative fast path (before >= 12).
+    uint8_t chunk[16];
+    memset(chunk, 0, sizeof(chunk));
+    uint64_t fastBuf = test_mem_alloc(16, 8);
+    test_mem_write(fastBuf, "2222000000000000", 16);
+    memcpy(chunk, &fastBuf, 8);
+    uint32_t rc = 2;
+    uint32_t len = 16;
+    memcpy(chunk + 8, &rc, 4);
+    memcpy(chunk + 12, &len, 4);
+    wd_map_cand_reset(&mc);
+    wd_map_cand_cb(TEST_MEM_BASE + 0x504, chunk + 12, 12, &mc);
+    CK_INT(mc.found, 1);
+    CK_INT(mc.nz, 4);
+    CK_INT(mc.rc, 2);
+
+    // hit_addr < 12 and unaligned desc are rejected.
+    wd_map_cand_reset(&mc);
+    wd_map_cand_cb(4, chunk, 0, &mc);
+    CK_INT(mc.found, 0);
+    uint64_t unalignedDesc = test_mem_alloc(16, 8) + 4;
+    put_desc(unalignedDesc, fastBuf, 1, 16);
+    feed_map_cand(&mc, unalignedDesc);
+    CK_INT(mc.found, 0);
+
+    wd_map_cand_free(&mc);
+    CK(mc.data == NULL && mc.scratch == NULL);
+}
+
+static void test_map_find_adopt_poll(void) {
+    test_mem_reset();
+    wd_map_mark_unscanned();
+
+    wd_map_cand mc;
+    CK_INT(wd_map_cand_init(&mc), 1);
+    CK_INT(wd_map_find_best(&mc), 0);
+    wd_map_cand_reset(&mc);
+
+    uint64_t descA = 0, descB = 0;
+    make_map_string(2, "2000000000000000", &descA);
+    make_map_string(1, "2222000000000000", &descB);
+    CK_INT(wd_map_find_best(&mc), 1);
+    CK(mc.desc == descB);
+    CK_INT(mc.nz, 4);
+    CK_INT(mc.rc, 1);
+
+    // Adopt without slots -> poll returns -1.
+    CK_INT(wd_map_adopt(&mc, "test-no-slots"), 1);
+    CK_INT(wd_map_scanned(), 1);
+    int rev0 = wd_map_rev();
+    CK(wd_map_data() != NULL);
+    CK(memcmp(wd_map_data(), "2222000000000000", 16) == 0);
+    CK_INT(wd_map_poll(), -1);
+
+    wd_map_cand_free(&mc);
+
+    // Adopt a candidate with one slot and poll fast path / changes.
+    test_mem_reset();
+    wd_map_mark_unscanned();
+    uint64_t desc = 0;
+    make_map_string(1, "2200000000000000", &desc);
+    uint64_t slot = test_mem_alloc(16, 8);
+    make_map_slot(slot, desc);
+    wd_map_cand mc2;
+    memset(&mc2, 0, sizeof(mc2));
+    CK_INT(wd_map_cand_init(&mc2), 1);
+    feed_map_cand(&mc2, desc);
+    CK_INT(wd_map_adopt(&mc2, "test-with-slot"), 1);
+    wd_map_cand_free(&mc2);
+
+    int rev = wd_map_rev();
+    CK(rev > rev0 || rev >= 1);
+    uint64_t slots[4];
+    CK_INT(wd_map_slots(slots, 4), 1);
+    CK(slots[0] == slot);
+    CK_INT(wd_map_rc(), 1);
+    CK_INT(wd_map_nz(), 2);
+
+    // Fast path: descriptor/buf unchanged, refcount updates.
+    test_mem_write_u32(desc + 8, 7);
+    CK_INT(wd_map_poll(), 0);
+    CK_INT(wd_map_rc(), 7);
+    CK_INT(wd_map_rev(), rev);
+
+    // Slot now points at a new descriptor with a changed mask.
+    uint64_t desc2 = 0;
+    uint64_t buf2 = make_map_string(2, "2220000000000000", &desc2);
+    make_map_slot(slot, desc2);
+    CK_INT(wd_map_poll(), 1);
+    CK_INT(wd_map_rev(), rev + 1);
+    CK(wd_map_desc() == desc2);
+    CK_INT(wd_map_rc(), 2);
+    CK_INT(wd_map_nz(), 3);
+    CK(memcmp(wd_map_data(), "2220000000000000", 16) == 0);
+    (void)buf2;
+
+    // Descriptor changes but mask stays identical: no revision bump.
+    uint64_t desc3 = 0;
+    make_map_string(2, "2220000000000000", &desc3);
+    make_map_slot(slot, desc3);
+    CK_INT(wd_map_poll(), 0);
+    CK(wd_map_desc() == desc3);
+    CK_INT(wd_map_rev(), rev + 1);
+
+    // Invalid slot type makes poll fail.
+    test_mem_write_u32(slot + 12, 2);
+    CK_INT(wd_map_poll(), -1);
+
+    // mark_unscanned forces re-adoption.
+    test_mem_write_u32(slot + 12, 1);
+    wd_map_mark_unscanned();
+    CK_INT(wd_map_scanned(), 0);
+    wd_map_cand mc3;
+    memset(&mc3, 0, sizeof(mc3));
+    CK_INT(wd_map_cand_init(&mc3), 1);
+    feed_map_cand(&mc3, desc3);
+    CK_INT(wd_map_adopt(&mc3, "test-readopt"), 1);
+    CK_INT(wd_map_rev(), rev + 2);
+    wd_map_cand_free(&mc3);
+}
+
+/* --------------------------------------------------------------- Markers */
+
+typedef struct {
+    uint64_t magic_addr;
+    uint64_t data;
+    uint32_t size;
+    uint32_t buckets;
+} MarkerTable;
+
+static MarkerTable make_marker_table(uint32_t size) {
+    MarkerTable mt;
+    memset(&mt, 0, sizeof(mt));
+    mt.size = size;
+    mt.buckets = size / 16;
+    uint64_t block = test_mem_alloc(64 + size, 8);
+    mt.magic_addr = block + 24;
+    mt.data = mt.magic_addr + 40;
+    uint64_t owner = test_mem_alloc(8, 8);
+    test_mem_write_u64(mt.magic_addr - 24, owner);
+    uint64_t magicq = ((uint64_t)0xdeadc0deULL << 32) | (uint64_t)size;
+    test_mem_write_u64(mt.magic_addr, magicq);
+    return mt;
+}
+
+static void marker_table_put(MarkerTable *mt, uint32_t bucket, uint64_t node) {
+    if (bucket >= mt->buckets) return;
+    test_mem_write_u64(mt->data + (uint64_t)bucket * 16, node);
+}
+
+typedef struct {
+    uint64_t obj;
+    uint64_t gc;
+    uint64_t table;
+    int idx;
+} MarkerBuilder;
+
+static void mb_start(MarkerBuilder *mb) {
+    mb->obj = test_mem_alloc(16, 8);
+    mb->gc = test_mem_alloc(32, 8);
+    mb->table = test_mem_alloc(0x200, 16);
+    test_mem_write_u64(mb->obj + 8, mb->gc);
+    test_mem_write_u64(mb->gc + 0x10, mb->table);
+    mb->idx = 0;
+}
+
+static void mb_put(MarkerBuilder *mb, uint32_t fid, uint64_t vptr) {
+    uint64_t entry = mb->table + (uint64_t)mb->idx * 16;
+    test_mem_write_u64(entry, vptr);
+    test_mem_write_u32(entry + 8, fid);
+    test_mem_write_u32(entry + 12, fid + 1);
+    mb->idx++;
+}
+
+static uint64_t mb_field_real(MarkerBuilder *mb, uint32_t fid, double value) {
+    uint64_t rv = test_mem_alloc(16, 8);
+    make_rv_real_at(rv, value);
+    mb_put(mb, fid, rv);
+    return rv;
+}
+
+static uint64_t mb_field_bool(MarkerBuilder *mb, uint32_t fid, int value) {
+    uint64_t rv = test_mem_alloc(16, 8);
+    make_rv_bool_at(rv, value);
+    mb_put(mb, fid, rv);
+    return rv;
+}
+
+static uint64_t mb_field_string(MarkerBuilder *mb, uint32_t fid, const char *value) {
+    uint64_t rv = test_mem_alloc(16, 8);
+    make_rv_string_at(rv, value);
+    mb_put(mb, fid, rv);
+    return rv;
+}
+
+static uint64_t mb_node(MarkerBuilder *mb, const char *key) {
+    uint64_t node = test_mem_alloc(32, 8);
+    uint64_t keyptr = test_mem_alloc(32, 8);
+    make_rv_string_at(keyptr, key);
+    test_mem_write_u64(keyptr + 16, mb->obj);
+    test_mem_write_u32(keyptr + 24, 0);
+    test_mem_write_u32(keyptr + 28, 6);
+    test_mem_write_u64(node + 24, keyptr);
+    return node;
+}
+
+static uint64_t build_marker(MarkerBuilder *mb, const char *key, const char *room,
+                             const char *sprite, const char *sprite_zoom,
+                             double x, double y, double xz, double yz,
+                             int wave, int animate, int animate_small, int destroy,
+                             int has_image_index, double image_index,
+                             uint64_t *x_rv_out) {
+    const wd_profile *p = test_profile();
+    mb_start(mb);
+    mb_field_string(mb, p->fid_key, key);
+    uint64_t xrv = mb_field_real(mb, p->fid_xpos, x);
+    if (x_rv_out) *x_rv_out = xrv;
+    mb_field_real(mb, p->fid_ypos, y);
+    mb_field_real(mb, p->fid_xpos_zoom, xz);
+    mb_field_real(mb, p->fid_ypos_zoom, yz);
+    mb_field_string(mb, p->fid_room, room);
+    mb_field_string(mb, p->fid_sprite, sprite);
+    mb_field_string(mb, p->fid_sprite_zoom, sprite_zoom);
+    mb_field_bool(mb, p->fid_wave, wave);
+    mb_field_bool(mb, p->fid_animate, animate);
+    mb_field_bool(mb, p->fid_animate_small, animate_small);
+    mb_field_bool(mb, p->fid_destroy, destroy);
+    if (has_image_index) mb_field_real(mb, p->fid_image_index, image_index);
+    return mb_node(mb, key);
+}
+
+static void test_markers(void) {
+    test_mem_reset();
+    wd_markers_mark_invalid();
+
+    uint8_t pat[4] = {0, 0, 0, 0};
+    wd_markers_pattern(pat);
+    CK_INT(pat[0], 0xde);
+    CK_INT(pat[1], 0xc0);
+    CK_INT(pat[2], 0xad);
+    CK_INT(pat[3], 0xde);
+
+    CK_INT(wd_markers_discover(), 0);
+    CK_INT(wd_markers_found(), 0);
+
+    MarkerTable mt = make_marker_table(64);
+    MarkerBuilder mb1;
+    uint64_t node1 = build_marker(&mb1, "49,23", "AN_04", "s_marker_map_save",
+                                  "s_marker_map_save", 49, 23, 49, 22.5,
+                                  1, 1, 0, 0, 1, 2.5, NULL);
+    MarkerBuilder mb2;
+    uint64_t node2 = build_marker(&mb2, "10,2", "R2", "", "s_zoom",
+                                  10, 2, 9.5, 1.5, 0, 1, 0, 0, 0, 0, NULL);
+    marker_table_put(&mt, 0, node1);
+    marker_table_put(&mt, 1, node2);
+    marker_table_put(&mt, 2, node1); // duplicate key is deduplicated
+    marker_table_put(&mt, 3, 0x1234); // invalid node pointer is skipped
+
+    CK_INT(wd_markers_discover(), 1);
+    CK_INT(wd_markers_found(), 1);
+
+    wd_marker_info items[8];
+    int count = 0;
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 2);
+
+    ck_str("marker0 key", items[0].key, "10,2");
+    ck_str("marker0 room", items[0].room, "R2");
+    ck_str("marker0 sprite fallback", items[0].sprite, "s_zoom");
+    ck_str("marker0 sprite_zoom", items[0].sprite_zoom, "s_zoom");
+    ck_double(items[0].x, 10);
+    ck_double(items[0].y, 2);
+    ck_double(items[0].x_zoom, 9.5);
+    ck_double(items[0].y_zoom, 1.5);
+    CK_INT(items[0].wave, 0);
+    CK_INT(items[0].animate, 1);
+    CK_INT(items[0].animate_small, 0);
+    CK_INT(items[0].destroy, 0);
+    CK_INT(items[0].has_image_index, 0);
+    CK_INT(items[0].valid, 1);
+
+    ck_str("marker1 key", items[1].key, "49,23");
+    ck_str("marker1 room", items[1].room, "AN_04");
+    ck_str("marker1 sprite", items[1].sprite, "s_marker_map_save");
+    ck_str("marker1 sprite_zoom", items[1].sprite_zoom, "s_marker_map_save");
+    ck_double(items[1].x, 49);
+    ck_double(items[1].y, 23);
+    ck_double(items[1].x_zoom, 49);
+    ck_double(items[1].y_zoom, 22.5);
+    CK_INT(items[1].wave, 1);
+    CK_INT(items[1].animate, 1);
+    CK_INT(items[1].animate_small, 0);
+    CK_INT(items[1].destroy, 0);
+    CK_INT(items[1].has_image_index, 1);
+    ck_double(items[1].image_index, 2.5);
+
+    // max_items limits the number of decoded markers.
+    CK_INT(wd_markers_read(items, 1, &count), 1);
+    CK_INT(count, 1);
+
+    // Corrupted table magic / owner cause reads to fail.
+    uint64_t savedMagic = 0;
+    memcpy(&savedMagic, test_mem_at(mt.magic_addr, 8), 8);
+    test_mem_write_u32(mt.magic_addr + 4, 0x12345678U);
+    CK_INT(wd_markers_read(items, 8, &count), 0);
+    test_mem_write_u64(mt.magic_addr, savedMagic);
+
+    uint64_t savedOwner = 0;
+    memcpy(&savedOwner, test_mem_at(mt.magic_addr - 24, 8), 8);
+    test_mem_write_u64(mt.magic_addr - 24, 0x10ULL);
+    CK_INT(wd_markers_read(items, 8, &count), 0);
+    test_mem_write_u64(mt.magic_addr - 24, savedOwner);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+
+    // magic callback rejects bad table sizes.
+    test_mem_reset();
+    MarkerTable small = make_marker_table(32);
+    wd_markers_scan_ctx mx;
+    memset(&mx, 0, sizeof(mx));
+    wd_markers_magic_cb(small.magic_addr + 4, test_mem_at(small.magic_addr + 4, 1), 0, &mx);
+    CK_INT(mx.found, 0);
+
+    // Owner pointer missing also rejects.
+    test_mem_reset();
+    MarkerTable noOwner = make_marker_table(64);
+    MarkerBuilder mb;
+    uint64_t node = build_marker(&mb, "1,1", "R", "s", "s", 1, 1, 1, 1,
+                                 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&noOwner, 0, node);
+    test_mem_write_u64(noOwner.magic_addr - 24, 0);
+    memset(&mx, 0, sizeof(mx));
+    wd_markers_magic_cb(noOwner.magic_addr + 4, test_mem_at(noOwner.magic_addr + 4, 1), 0, &mx);
+    CK_INT(mx.found, 0);
+
+    // Accepting a discovered context sets found state; mark_invalid clears it.
+    mx.found = 1;
+    mx.magic_addr = noOwner.magic_addr;
+    mx.data = noOwner.data;
+    mx.size = noOwner.size;
+    mx.count = 1;
+    CK_INT(wd_markers_accept(&mx), 1);
+    CK_INT(wd_markers_found(), 1);
+    wd_markers_mark_invalid();
+    CK_INT(wd_markers_found(), 0);
+    CK_INT(wd_markers_read(items, 8, &count), 0);
+}
+
+/* ---------------------------------------------------------------- Backend */
+
+static void test_backend_status(void) {
+    test_mem_reset();
+    wd_map_mark_unscanned();
+    wd_markers_mark_invalid();
+
+    wd_backend b = {0, 0, 0};
+    ck_str("status waiting", wd_backend_status(&b), "waiting_for_game");
+    b.anchor_found = 1;
+    ck_str("status loading", wd_backend_status(&b), "loading_save");
+    b.game_ready = 1;
+    ck_str("status searching", wd_backend_status(&b), "searching_map");
+
+    wd_map_cand mc;
+    memset(&mc, 0, sizeof(mc));
+    CK_INT(wd_map_cand_init(&mc), 1);
+    uint64_t desc = 0;
+    make_map_string(1, "2200000000000000", &desc);
+    feed_map_cand(&mc, desc);
+    CK_INT(wd_map_adopt(&mc, "status"), 1);
+    wd_map_cand_free(&mc);
+    ck_str("status no markers", wd_backend_status(&b), "live_no_markers");
+
+    wd_markers_scan_ctx mx;
+    memset(&mx, 0, sizeof(mx));
+    mx.found = 1;
+    mx.magic_addr = TEST_MEM_BASE;
+    mx.data = TEST_MEM_BASE + 40;
+    mx.size = 64;
+    mx.count = 1;
+    CK_INT(wd_markers_accept(&mx), 1);
+    ck_str("status live", wd_backend_status(&b), "live");
+    wd_markers_mark_invalid();
+}
+
+/* --------------------------------------------------------------- Messages */
+
+static void test_messages_state_null(void) {
+    test_mem_reset();
+    test_profile_set_player(0, 0);
+    test_net_reset();
+    uint64_t anchor = TEST_MEM_BASE + 0x1000;
+    CK_INT(wd_msg_send_state(anchor), 1);
+    const char *line = test_net_last();
+    ck_contains("state type", line, "\"type\":\"state\"");
+    ck_contains("state time", line, "\"t\":1700000000.123");
+    ck_contains("state pid", line, "\"pid\":4242");
+    char anchorPart[64];
+    snprintf(anchorPart, sizeof(anchorPart), "\"globals_anchor\":\"0x%llx\"",
+             (unsigned long long)anchor);
+    ck_contains("state anchor", line, anchorPart);
+    ck_contains("state player null", line, "\"player\":{\"x\":null,\"y\":null}");
+    ck_contains("state raw player null", line, "\"raw_player\":{\"x\":null,\"y\":null}");
+    ck_contains("state origin", line, "\"room_origin\":{\"x\":0,\"y\":0}");
+    ck_contains("state room null", line, "\"saved_room\":null");
+    ck_contains("state map_pos null", line, "\"map_pos\":null");
+    ck_contains("state clamped", line, "\"map_marker_clamped\":{\"x\":0,\"y\":0}");
+    ck_contains("state cell null", line, "\"cell\":null");
+    ck_contains("state gametime", line, "\"gametime\":0");
+    ck_contains("state currency", line, "\"currency\":0");
+    ck_contains("state map_rev", line, "\"map_rev\":");
+    CK(test_net_len() > 0 && line[test_net_len() - 1] == '\n');
+}
+
+static void test_messages_state_full(void) {
+    test_mem_reset();
+    const wd_profile *p = test_profile();
+    uint64_t px = test_mem_alloc(8, 8);
+    uint64_t py = test_mem_alloc(8, 8);
+    test_mem_write_double(px, 2560.0);
+    test_mem_write_double(py, 1440.0);
+    test_profile_set_player(px, py);
+
+    uint64_t anchor = TEST_MEM_BASE + 0x8000;
+    test_mem_write_double(anchor + p->globals_currency_offset, 67.5);
+    test_mem_write_double(anchor + p->globals_gametime_offset, 1234.5);
+    make_rv_string_at(anchor + p->globals_saved_room_offset, "AN_04");
+    test_mem_write_double(anchor + p->globals_origin_y_offset, 22.0);
+    test_mem_write_double(anchor + p->globals_origin_x_offset, 48.0);
+    test_mem_write_double(anchor + p->globals_clamped_y_offset, 23.084);
+    test_mem_write_double(anchor + p->globals_clamped_x_offset, 48.639);
+
+    test_net_reset();
+    CK_INT(wd_msg_send_state(anchor), 1);
+    char expected[1024];
+    snprintf(expected, sizeof(expected),
+             "{\"type\":\"state\",\"t\":1700000000.123,\"pid\":4242,"
+             "\"globals_anchor\":\"0x%llx\","
+             "\"player\":{\"x\":2560,\"y\":1440},"
+             "\"raw_player\":{\"x\":2560,\"y\":1440},"
+             "\"room_origin\":{\"x\":48,\"y\":22},\"saved_room\":\"AN_04\","
+             "\"map_pos\":{\"x\":49,\"y\":23},"
+             "\"map_marker_clamped\":{\"x\":48.639,\"y\":23.084},"
+             "\"cell\":[49,23],\"gametime\":1234.5,\"currency\":67.5,"
+             "\"map_rev\":%d}\n",
+             (unsigned long long)anchor, wd_map_rev());
+    ck_str("full state line", test_net_last(), expected);
+
+    test_net_reset();
+    test_net_fail_next(1);
+    CK_INT(wd_msg_send_state(anchor), 0);
+}
+
+static void test_messages_map(void) {
+    test_mem_reset();
+    wd_map_mark_unscanned();
+    const char *mask = "2200000000000000";
+    uint64_t desc = 0;
+    make_map_string(1, mask, &desc);
+    uint64_t slot = test_mem_alloc(16, 8);
+    make_map_slot(slot, desc);
+
+    wd_map_cand mc;
+    memset(&mc, 0, sizeof(mc));
+    CK_INT(wd_map_cand_init(&mc), 1);
+    feed_map_cand(&mc, desc);
+    CK_INT(wd_map_adopt(&mc, "messages"), 1);
+    wd_map_cand_free(&mc);
+
+    uint64_t hash = wd_fnv1a64((const uint8_t *)mask, 16);
+    char expected[512];
+    snprintf(expected, sizeof(expected),
+             "{\"type\":\"map\",\"map\":{\"len\":16,\"cols\":4,\"rev\":%d,\"nz\":2,"
+             "\"hash\":\"%016llx\",\"desc\":\"0x%llx\",\"slots\":[\"0x%llx\"],"
+             "\"mask\":\"%s\"}}\n",
+             wd_map_rev(), (unsigned long long)hash,
+             (unsigned long long)desc, (unsigned long long)slot, mask);
+    test_net_reset();
+    CK_INT(wd_msg_send_map(), 1);
+    ck_str("map message", test_net_last(), expected);
+    CK_INT((int)test_net_len(), (int)strlen(expected));
+
+    test_net_reset();
+    test_net_fail_next(1);
+    CK_INT(wd_msg_send_map(), 0);
+}
+
+static void test_messages_hello(void) {
+    test_mem_reset();
+    wd_map_mark_unscanned();
+    wd_markers_mark_invalid();
+    test_net_reset();
+    wd_msg_force_hello();
+    wd_backend b = {0, 0, 0};
+
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    const char *line = test_net_last();
+    ck_contains("hello type", line, "{\"type\":\"hello\"");
+    ck_contains("hello dll", line, "\"dll\":\"0.6.0\"");
+    ck_contains("hello protocol", line, "\"protocol\":1");
+    ck_contains("hello profile", line, "\"profile\":\"test-profile\"");
+    ck_contains("hello profile name", line, "\"profile_name\":\"Test Profile\"");
+    ck_contains("hello version", line, "\"game_version\":\"1.0\"");
+    ck_contains("hello build", line, "\"game_build\":\"test-build\"");
+    ck_contains("hello source", line, "\"profile_source\":\"exact\"");
+    ck_contains("hello match", line, "\"profile_match\":true");
+    ck_contains("hello sha", line,
+                "\"exe_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"");
+    ck_contains("hello size", line, "\"exe_size\":12345");
+    ck_contains("hello status", line, "\"status\":\"waiting_for_game\"");
+    ck_contains("hello caps", line,
+                "\"capabilities\":{\"state\":false,\"map\":false,\"markers\":false}");
+    CK(test_net_len() > 0 && line[test_net_len() - 1] == '\n');
+
+    int sends = test_net_count();
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    CK_INT(test_net_count(), sends);
+
+    b.anchor_found = 1;
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    CK_INT(test_net_count(), sends + 1);
+    ck_contains("hello loading", test_net_last(), "\"status\":\"loading_save\"");
+    ck_contains("hello cap state", test_net_last(),
+                "\"capabilities\":{\"state\":true,\"map\":false,\"markers\":false}");
+
+    sends = test_net_count();
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    CK_INT(test_net_count(), sends);
+
+    wd_msg_force_hello();
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    CK_INT(test_net_count(), sends + 1);
+
+    b.game_ready = 1;
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    ck_contains("hello searching", test_net_last(), "\"status\":\"searching_map\"");
+
+    test_net_fail_next(1);
+    wd_msg_force_hello();
+    CK_INT(wd_msg_maybe_hello(&b), 0);
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+
+    sends = test_net_count();
+    wd_msg_on_connected();
+    CK_INT(wd_msg_maybe_hello(&b), 1);
+    CK_INT(test_net_count(), sends + 1);
+}
+
+static void test_messages_markers(void) {
+    test_mem_reset();
+    wd_markers_mark_invalid();
+    MarkerTable mt = make_marker_table(64);
+    MarkerBuilder mb;
+    uint64_t xrv = 0;
+    uint64_t node = build_marker(&mb, "49,23", "AN_04", "s_marker_map_save",
+                                 "s_marker_map_save", 49, 23, 49, 22.5,
+                                 1, 1, 0, 0, 1, 2, &xrv);
+    marker_table_put(&mt, 0, node);
+
+    test_net_reset();
+    wd_msg_on_connected();
+    CK_INT(wd_markers_discover(), 1);
+    CK_INT(test_net_count(), 0);
+
+    CK_INT(wd_msg_poll_markers(), 1);
+    const char *expected =
+        "{\"type\":\"markers\",\"rev\":1,\"count\":1,\"items\":[{"
+        "\"key\":\"49,23\",\"room\":\"AN_04\","
+        "\"sprite\":\"s_marker_map_save\",\"sprite_zoom\":\"s_marker_map_save\","
+        "\"x\":49,\"y\":23,\"x_zoom\":49,\"y_zoom\":22.5,"
+        "\"wave\":true,\"animate\":true,\"animate_small\":false,"
+        "\"destroy\":false,\"image_index\":2}]}\n";
+    ck_str("markers message", test_net_last(), expected);
+
+    int sends = test_net_count();
+    CK_INT(wd_msg_poll_markers(), 1);
+    CK_INT(test_net_count(), sends);
+
+    test_mem_write_double(xrv, 50.0);
+    CK_INT(wd_msg_poll_markers(), 1);
+    CK_INT(test_net_count(), sends + 1);
+    ck_contains("markers changed x", test_net_last(), "\"x\":50,");
+    ck_contains("markers changed rev", test_net_last(), "\"rev\":2");
+
+    wd_msg_mark_markers_unsent();
+    sends = test_net_count();
+    CK_INT(wd_msg_poll_markers(), 1);
+    CK_INT(test_net_count(), sends + 1);
+    ck_contains("markers resend rev", test_net_last(), "\"rev\":2");
+    ck_contains("markers resend x", test_net_last(), "\"x\":50,");
+    sends = test_net_count();
+    CK_INT(wd_msg_poll_markers(), 1);
+    CK_INT(test_net_count(), sends);
+
+    test_net_fail_next(1);
+    wd_msg_mark_markers_unsent();
+    CK_INT(wd_msg_poll_markers(), 0);
+    wd_msg_on_connected();
+    CK_INT(wd_msg_poll_markers(), 1);
+    ck_contains("markers resend after reconnect", test_net_last(), "\"rev\":2");
+
+    wd_markers_mark_invalid();
+    CK_INT(wd_msg_poll_markers(), -1);
+}
+
+/* ------------------------------------------------------------------ Main */
+
+typedef struct {
+    const char *name;
+    void (*fn)(void);
+} TestCase;
+
+int main(void) {
+    if (!wd_map_init()) {
+        fprintf(stderr, "wd_map_init failed\n");
+        return 1;
+    }
+
+    static const TestCase tests[] = {
+        {"json helpers", test_json},
+        {"rvalue decoding", test_rvalue},
+        {"player read_raw", test_player_read_raw},
+        {"globals anchor", test_globals_anchor},
+        {"globals block and readiness", test_globals_block_and_ready},
+        {"messages state null values", test_messages_state_null},
+        {"player filter and last", test_player_filter},
+        {"map candidates", test_map_candidates},
+        {"map find/adopt/poll", test_map_find_adopt_poll},
+        {"markers decode/read/discover", test_markers},
+        {"backend status", test_backend_status},
+        {"messages state full", test_messages_state_full},
+        {"messages map", test_messages_map},
+        {"messages hello", test_messages_hello},
+        {"messages markers", test_messages_markers},
+    };
+
+    int n = (int)(sizeof(tests) / sizeof(tests[0]));
+    for (int i = 0; i < n; i++) {
+        int before = g_failures;
+        tests[i].fn();
+        if (g_failures == before) {
+            printf("ok - %s\n", tests[i].name);
+        } else {
+            printf("not ok - %s\n", tests[i].name);
+        }
+    }
+    printf("%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

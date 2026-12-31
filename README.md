@@ -180,6 +180,21 @@ not extracted from the game.
 
 Implementation notes and controls: [`docs/FRONTEND.md`](docs/FRONTEND.md).
 
+## Tests
+
+Unit tests cover the portable backend modules (C, compiled on the host with
+stubbed platform/profile layers) and the frontend ES modules (Node's built-in
+test runner, no npm dependencies).
+
+```sh
+npm test                # frontend + backend
+npm run test:frontend   # page/js modules
+npm run test:backend    # native/src modules (needs a host C compiler)
+```
+
+The frontend test files live in `tests/frontend/`, the backend harness in
+`tests/backend/`.
+
 ## Package the companion
 
 ```sh
@@ -213,8 +228,9 @@ droiddeckctl companion push . --app 3699590
 ## Release
 
 Releases are created from the command line by pushing a version tag. The
-GitHub Actions workflow then rebuilds `game/WINMM.dll`, packs the archive and
-creates the GitHub Release with the `.ddcompanion` file attached.
+GitHub Actions workflow first runs the frontend and backend unit tests; only
+after they pass does it rebuild `game/WINMM.dll`, pack the archive and create
+the GitHub Release with the `.ddcompanion` file attached.
 
 ```sh
 tools/release.sh --fix     # 0.2.1 -> 0.2.2
