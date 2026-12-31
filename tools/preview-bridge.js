@@ -3,11 +3,22 @@
   "use strict";
   const messageListeners = [];
   const statusListeners = [];
+  const queuedLines = [];
+  function deliver(line) {
+    if (!messageListeners.length) {
+      queuedLines.push(line);
+      return;
+    }
+    messageListeners.forEach((fn) => fn(line));
+  }
   const api = {
     version: 1,
     info: { appId: null, id: "preview", version: "preview", gameFiles: false, commands: true },
     status: "waiting",
-    onMessage(fn) { messageListeners.push(fn); },
+    onMessage(fn) {
+      messageListeners.push(fn);
+      while (queuedLines.length) fn(queuedLines.shift());
+    },
     onStatus(fn) { statusListeners.push(fn); fn(api.status); },
     send(text) { console.log("[droiddeck.send]", text); return true; },
     haptic() {},
@@ -23,6 +34,6 @@
     api.status = "connected";
     statusListeners.forEach((fn) => fn(api.status));
     const lines = text.split(/\r?\n/).filter(Boolean);
-    lines.forEach((line) => messageListeners.forEach((fn) => fn(line)));
+    lines.forEach(deliver);
   });
 })();

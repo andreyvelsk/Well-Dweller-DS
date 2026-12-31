@@ -32,7 +32,19 @@ profile, the waiting overlay shows a short hint to update the companion.
 .
 ├── companion.json          DroidDeck package manifest
 ├── page/
-│   └── index.html          live map page (no bundled art; reads game data.win)
+│   ├── index.html          map page shell (markup + module bootstrap)
+│   ├── styles/             CSS layers: tokens, layout, controls, overlays
+│   └── js/                 ES modules, no build step (Chromium 109 compatible)
+│       ├── main.js         page bootstrap
+│       ├── config.js       geometry, zoom limits, sprite specs
+│       ├── core/           math, binary readers, streaming file cursor
+│       ├── protocol/       bridge line parser
+│       ├── domain/         camera, map mask, player position, markers, style preference
+│       ├── assets/         runtime data.win parser and sprite extraction
+│       ├── render/         canvas layers: grid, painted, markers, renderer
+│       ├── input/          pointer pan/pinch gestures
+│       ├── ui/             toolbar, waiting overlay, player marker
+│       └── app/            App controller: state, protocol dispatch, follow animation
 ├── game/
 │   └── WINMM.dll           built game-side backend payload (x86-64 PE)
 ├── preview/
@@ -117,11 +129,13 @@ Wire protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Frontend
 
-`page/index.html` is the map page (plain HTML/CSS/JS, Chromium 109,
-touch-friendly for the 538×405 bottom panel and portrait boxes). It loads
-`/droiddeck/bridge.js` and renders the live explored map from the `map` mask
-using the real game map artwork, extracted at runtime from the installed
-game's `data.win` through `/game/data.win` (`game-files:read`):
+`page/index.html` is the map page shell; its plain HTML/CSS/JS is split into
+CSS layers (`page/styles/`) and ES modules (`page/js/`) with no build step,
+Chromium 109 compatible, touch-friendly for the 538×405 bottom panel and
+portrait boxes. It loads `/droiddeck/bridge.js` and renders the live explored
+map from the `map` mask using the real game map artwork, extracted at runtime
+from the installed game's `data.win` through `/game/data.win`
+(`game-files:read`):
 
 - **Cell (grid)** mode uses `s_map_small` from `data.win` masked by the live
   mask and starts at a lower zoom (`0.9`), showing more locations at once;
@@ -179,6 +193,8 @@ Resulting archive layout:
 ```
 companion.json
 page/index.html
+page/styles/*.css
+page/js/**/*.js
 game/WINMM.dll
 ```
 
@@ -195,10 +211,10 @@ A release zip should be attached to a tagged GitHub release and listed in
 ## Game artwork (runtime extraction)
 
 No game assets or sprites are stored in this repository or packed into the
-`.ddcompanion` archive. `page/index.html` streams the installed `data.win`
-from `/game/data.win` (`game-files:read`), parses the GameMaker chunks
-`SPRT`, `TPAG`, `STRG` and `TXTR`, and crops these sprites from the game's
-texture pages in the WebView:
+`.ddcompanion` archive. The frontend (`page/js/assets/`) streams the installed
+`data.win` from `/game/data.win` (`game-files:read`), parses the GameMaker
+chunks `SPRT`, `TPAG`, `STRG` and `TXTR`, and crops these sprites from the
+game's texture pages in the WebView:
 
 - `s_map_small` — grid map sprite (2580×900);
 - `s_map_zoom`, `s_map_zoom2`, `s_map_zoom3` — painted map pages

@@ -1,0 +1,22 @@
+:root {
+  --bg: #0b0f16;
+  --panel: rgba(14, 19, 29, 0.84);
+  --line: rgba(255, 255, 255, 0.1);
+  --text: #e8edf5;
+  --dim: #8d98aa;
+  --accent: #ffbf47;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 42%, #121a28 0%, #0b0f16 62%, #080b10 100%);
+  color: var(--text);
+  font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}

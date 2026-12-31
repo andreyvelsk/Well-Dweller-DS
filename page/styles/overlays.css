@@ -1,0 +1,64 @@
+#empty {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 60px 28px 40px;
+  text-align: center;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+  z-index: 4;
+}
+
+#empty.hidden { opacity: 0; }
+
+#emptyTitle { font-size: 16px; font-weight: 600; }
+
+#emptySub { color: var(--dim); font-size: 12px; max-width: 320px; }
+
+#playerMarker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  height: 28px;
+  margin: -14px 0 0 -16px;
+  display: none;
+  pointer-events: none;
+  will-change: transform;
+  z-index: 3;
+  transition: transform 0.18s linear;
+}
+
+#playerMarker.visible { display: block; }
+
+body.interacting #playerMarker,
+body.snapping #playerMarker { transition: none; }
+
+#playerMarker::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 72px;
+  height: 71px;
+  margin: -35.5px 0 0 -36px;
+  background: var(--player-ring, none) center / contain no-repeat;
+  animation: playerMarkerSpin 4.4s linear infinite;
+}
+
+#playerMarker::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--player-icon, none) center / contain no-repeat;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
+}
+
+@keyframes playerMarkerSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-360deg); }
+}

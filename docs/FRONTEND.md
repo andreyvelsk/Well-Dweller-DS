@@ -1,11 +1,46 @@
 # Frontend
 
-`page/index.html` is the Well Dweller live map page. It is plain HTML/CSS/JS
-compatible with Chromium 109 (DroidDeck's WebView), touch-first, and fits the
-538×405 CSS px bottom screen as well as portrait boxes. It requests
-`game-files:read` to extract map, marker and player artwork at runtime from
-the installed game's `data.win` (`/game/data.win`); the package ships no game
-assets or sprites. Messaging uses only `droiddeck.onMessage`.
+`page/index.html` is the shell of the Well Dweller live map page. The page is
+plain HTML/CSS/JS split into CSS layers (`page/styles/`) and ES modules
+(`page/js/`, relative imports, no build step), compatible with Chromium 109
+(DroidDeck's WebView), touch-first, and fits the 538×405 CSS px bottom screen
+as well as portrait boxes. It requests `game-files:read` to extract map,
+marker and player artwork at runtime from the installed game's `data.win`
+(`/game/data.win`); the package ships no game assets or sprites. Messaging
+uses only `droiddeck.onMessage`.
+
+## Code structure
+
+```
+page/
+├── index.html              markup, SVG icons, stylesheets, module bootstrap
+├── styles/
+│   ├── tokens.css          CSS variables, reset, page typography/background
+│   ├── layout.css          full-screen canvas and drag cursor
+│   ├── controls.css        toolbar buttons, icons, active/style states
+│   └── overlays.css        waiting overlay, player marker, spin animation
+└── js/
+    ├── main.js             creates the App, wires droiddeck.onMessage, starts it
+    ├── config.js           geometry, zoom limits, sprite names/patterns, URLs
+    ├── core/               dependency-free helpers: math, binary reads, StreamCursor
+    ├── protocol/           bridge line parsing (JSON object guard)
+    ├── domain/             state and rules: Camera, map mask/bbox, player position,
+    │                       marker list extraction, style preference
+    ├── assets/             data.win parser (data-win.js -> stream-cursor/binary),
+    │                       PNG decode/crop (artwork.js), loader orchestration
+    ├── render/             canvas layers: GridLayer, drawPaintedMap, drawMarkers,
+    │                       MapRenderer (DPR sizing, frame transform, dispatch)
+    ├── input/              MapGestures: pointer pan and pinch zoom
+    ├── ui/                 EmptyOverlay, MapToolbar, PlayerMarkerOverlay, snapOverlay
+    └── app/                App composition root: app state, protocol dispatch,
+                            follow animation, render scheduling
+```
+
+Dependencies point inward: `core`, `config` and `domain` have no DOM/UI
+dependencies; `assets`, `render`, `input` and `ui` are independent leaf layers;
+`app/app.js` wires them together and is the only place that mutates app state.
+All rendering functions take explicit scene/camera arguments, so layers can be
+unit-tested or reused without the controller.
 
 ## What it renders
 
@@ -36,8 +71,10 @@ assets or sprites. Messaging uses only `droiddeck.onMessage`.
 
 ## Runtime artwork extraction
 
-`loadGameArtwork()` streams `/game/data.win` with `fetch()` and a
-`ReadableStream` cursor (never loading the whole 408 MB file into JS memory).
+`loadGameArtwork()` (`page/js/assets/artwork-loader.js`) streams
+`/game/data.win` with `fetch()` and the `StreamCursor`
+(`page/js/core/stream-cursor.js`) (never loading the whole 408 MB file into JS
+memory).
 It reads the `FORM`/`GEN8` header and chunk table, keeps `SPRT`, `TPAG` and
 `STRG`, then reads the `TXTR` table at its chunk offset. Texture entries and
 their PNG blobs are collected by absolute file offset via `StreamCursor`;
@@ -90,6 +127,8 @@ page still receives the synthetic protocol sample, but the overlay reports
 that `data.win` is not readable because the package ships no game art.
 
 The preview bridge replays `preview/sample.txt` and logs page `send()` calls.
+Lines that arrive before the page registers its `onMessage` listener (module
+scripts are deferred) are queued and delivered once the listener attaches.
 The sample is synthetic (a small generated mask, fake room/positions/markers),
 not extracted from the game.
 
@@ -98,8 +137,8 @@ full game restart.
 
 ## Package rules
 
-- Frontend files live in `page/` (`index.html` only; no bundled images,
-  sprites, fonts or other game assets).
+- Frontend files live in `page/` (`index.html`, `styles/*.css` and `js/**/*.js`
+  ES modules; no bundled images, sprites, fonts or other game assets).
 - Game artwork and marker sprites are read from the installed game at runtime
   through `/game/data.win`, which is why `companion.json` requests
   `game-files:read`.
