@@ -1,10 +1,10 @@
 {
   "format": 1,
-  "id": "well-dweller-map",
-  "name": "Well Dweller Map",
+  "id": "well-dweller-ds",
+  "name": "Well Dweller DS",
   "version": "0.1.0",
   "author": "andrey_velsk",
-  "description": "Live explored map of Well Dweller: opened cells, the player's position and live map markers. This release ships the game-side backend and a diagnostic placeholder page; the full map view is coming next.",
+  "description": "Live explored map of Well Dweller",
   "games": [
     {
       "steam": 3699590

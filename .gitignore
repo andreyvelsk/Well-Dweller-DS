@@ -7,4 +7,7 @@ venv/
 # Build outputs and release archives
 dist/
 *.ddcompanion
-native/WINMM.dll
+*.dll
+*.png
+*.webp
+

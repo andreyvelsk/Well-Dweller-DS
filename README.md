@@ -1,27 +1,28 @@
-# Well Dweller Map — DroidDeck companion
+# Well Dweller Map — DroidDeck companionf
 
 Bottom-screen companion package for **Well Dweller** (Steam AppID `3699590`) on
 DroidDeck dual-screen handhelds.
 
 This repository is the complete companion project: the game-side backend
-(`WINMM.dll` proxy), the DroidDeck package manifest and a placeholder frontend.
+(`WINMM.dll` proxy), the DroidDeck package manifest and the map frontend page.
 It builds the installable `.ddcompanion` archive and keeps the documentation
 needed to rebuild and extend both sides.
 
-- **Package id:** `well-dweller-map`
+- **Package id:** `well-dweller-ds`
 - **Game:** Well Dweller, Steam AppID `3699590` (tested build: 1.0, v. 9.30.2026)
 - **Link:** `tcp://127.0.0.1:27341`, lines framing, token required
-- **Status:** backend works and is documented; frontend is a diagnostic
-  placeholder. The full map view will be built from the probe page in a later
-  release. This package ships **no game assets**.
+- **Status:** backend and map page work with the real grid and painted map
+  artwork and marker sprites from the probe companion (`page/assets/`).
 
-## What the companion will show
+## What the companion shows
 
-The live explored map of Well Dweller in two styles (grid and painted),
-switchable in the page, with the player's position, the current cell and live
-in-game map markers. The current release ships the backend and a placeholder
-page that shows connection status and a live summary of `state`, `map` and
-`markers` packets.
+The live explored map of Well Dweller in two modes (Cell/grid and Painted),
+with the player's position, the current cell and live in-game map markers.
+Both modes support pinch zoom and free panning of the whole map. A control
+toolbar provides map-mode switching and a single center/follow-player button
+(panning the map resets follow). Player and followed-map movement are smoothed;
+the page keeps a clean UI with no status indicator, debug overlays, counters or
+`window.__wd` diagnostics.
 
 ## Repository layout
 
@@ -29,7 +30,8 @@ page that shows connection status and a live summary of `state`, `map` and
 .
 ├── companion.json          DroidDeck package manifest
 ├── page/
-│   └── index.html          placeholder frontend (no game assets)
+│   ├── index.html          live map page
+│   └── assets/             grid/painted map sprites and marker icons
 ├── game/
 │   └── WINMM.dll           built game-side backend payload (x86-64 PE)
 ├── preview/
@@ -40,7 +42,7 @@ page that shows connection status and a live summary of `state`, `map` and
 │   └── README.md           backend build + runtime documentation
 ├── docs/
 │   ├── PROTOCOL.md         wire protocol and map geometry
-│   └── FRONTEND.md         placeholder status and map-page plan
+│   └── FRONTEND.md         map page implementation and controls
 ├── tools/
 │   ├── preview.py          local preview server with stand-in bridge
 │   ├── preview-bridge.js   stand-in for /droiddeck/bridge.js
@@ -63,7 +65,7 @@ page that shows connection status and a live summary of `state`, `map` and
 
 Migration note: the earlier research probe package used id
 `well-dweller-probe` and the same port/DLL. Disable and remove that probe
-package before enabling `well-dweller-map`, otherwise both packages write
+package before enabling `well-dweller-ds`, otherwise both packages write
 `WINMM.dll` and compete for the link.
 
 ## Backend
@@ -108,15 +110,27 @@ Wire protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Frontend
 
-`page/index.html` is a placeholder page (plain HTML/CSS/JS, Chromium 109,
+`page/index.html` is the map page (plain HTML/CSS/JS, Chromium 109,
 touch-friendly for the 538×405 bottom panel and portrait boxes). It loads
-`/droiddeck/bridge.js`, shows `Waiting for the game…` / `Connected` /
-`Port busy`, and displays live counters: player cell, map position, saved room,
-opened cells (`'2'` count in the latest `map` mask), marker count and packet
-count. `window.__wd` exposes the live debug state.
+`/droiddeck/bridge.js` and renders the live explored map from the `map` mask
+using the real game map artwork:
 
-The package requests no page permissions yet (`permissions: []`) because the
-stub only receives data and the backend ignores commands.
+- **Cell (grid)** mode uses `s_map_small.png` masked by the live mask and
+  starts at a lower zoom, showing more locations at once;
+- **Painted** mode uses the three `s_map_zoom*.webp` pages laid side by side,
+  clipped to the opened cells, and starts at a higher zoom;
+- pinch zoom (touch only) and drag/touch pan work in both modes across the
+  whole map; cell mode has a lower minimum zoom limit (`0.08`) than painted
+  (`0.15`);
+- switching mode preserves the current viewport focus and, after manual
+  pan/zoom, the exact canonical viewport;
+- toolbar buttons switch the mode (saved in `localStorage` under
+  `wd_map_style`) and center + follow the player in one button (panning the
+  map resets follow). Buttons use inline SVG icons; there are no zoom buttons.
+
+Marker sprites and metadata live in `page/assets/markers/`. The page has no
+status badge and requests no permissions (`permissions: []`). No debug data is
+exposed.
 
 Preview locally with synthetic sample data (no game or device needed):
 
@@ -129,14 +143,13 @@ The preview bridge replays `preview/sample.txt` and logs page `send()` calls.
 The sample is synthetic (a small generated mask, fake room/positions/markers),
 not extracted from the game.
 
-Plans for the real map page and the no-game-assets rule:
-[`docs/FRONTEND.md`](docs/FRONTEND.md).
+Implementation notes and controls: [`docs/FRONTEND.md`](docs/FRONTEND.md).
 
 ## Package the companion
 
 ```sh
 python3 tools/pack.py .
-# -> dist/well-dweller-map-0.1.0.ddcompanion
+# -> dist/well-dweller-ds-0.1.0.ddcompanion
 ```
 
 `tools/pack.py` includes only the runtime package: `companion.json`, `page/`
@@ -161,13 +174,13 @@ droiddeckctl companion push . --app 3699590
 
 ### Device workflow in the research workspace
 
-This repository lives at `packages/well-dweller-map/` inside the Well Dweller
+This repository lives at `packages/well-dweller/` inside the Well Dweller
 research workspace, next to `packages/well-dweller-probe/`. Device helpers from
 the parent workspace stay available at `../../tools/wd.py` and
 `../../tools/cdp_eval.js`:
 
 ```sh
-# from packages/well-dweller-map
+# from packages/well-dweller
 ../../tools/wd.py lease acquire --purpose "well dweller map companion"
 droiddeckctl companion push . --app 3699590
 ../../tools/wd.py quit && ../../tools/wd.py launch --slot 1
@@ -181,17 +194,17 @@ used for device runs, log inspection and WebView debugging during development.
 A release zip should be attached to a tagged GitHub release and listed in
 `DroidDeck-Companions` following that repository's contribution rules.
 
-## No game assets
+## Bundled map assets
 
-This repository and the `.ddcompanion` archive contain **no game assets**:
+`page/assets/` contains the map artwork used by the page (copied from the
+probe companion package):
 
-- no extracted map sprites, marker icons, spritesheets, fonts, sounds, saves,
-  `data.win` or game screenshots;
-- `preview/sample.txt` is generated synthetic protocol data;
-- the placeholder page uses only CSS-drawn UI;
-- the future map page must obtain game art from the player's own game files at
-  runtime or render a schematic map, never bundle extracted game artwork (see
-  `docs/FRONTEND.md`).
+- `s_map_small.png` — grid map sprite;
+- `s_map_zoom.webp`, `s_map_zoom2.webp`, `s_map_zoom3.webp` — painted map
+  pages (0.5× WebP);
+- `markers/` — marker sprite PNGs and `markers.json` metadata.
+
+`preview/sample.txt` remains synthetic test data.
 
 ## Known limitations
 
@@ -201,7 +214,6 @@ This repository and the `.ddcompanion` archive contain **no game assets**:
   are not re-sent until they change (a fresh game launch always delivers them).
   This is a planned backend improvement.
 - The backend ignores incoming commands; no `commands` permission is used.
-- The current page is a placeholder; the live map view is not implemented yet.
 
 ## Credits and license
 
@@ -210,5 +222,5 @@ This repository and the `.ddcompanion` archive contain **no game assets**:
   based on [DroidDeck-Companion-Template](https://github.com/Droid-Deck/DroidDeck-Companion-Template)
   (MIT, Copyright (c) 2026 Droid-Deck); its license is kept in
   [`tools/LICENSE`](tools/LICENSE).
-- Well Dweller and its assets belong to their respective authors; no game
-  assets are redistributed here.
+- Well Dweller and its assets belong to their respective authors; the map
+  sprites are included for the companion display.

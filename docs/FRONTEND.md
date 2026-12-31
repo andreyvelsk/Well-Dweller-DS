@@ -1,82 +1,75 @@
-# Frontend status and plan
+# Frontend
 
-## Current state: placeholder page
+`page/index.html` is the Well Dweller live map page. It is plain HTML/CSS/JS
+compatible with Chromium 109 (DroidDeck's WebView), touch-first, and fits the
+538×405 CSS px bottom screen as well as portrait boxes. It requests no page
+permissions (`permissions: []`) and uses only `droiddeck.onMessage`.
 
-`page/index.html` is a deliberately small diagnostic stub. It proves the
-package installs, the backend connects, and the three protocol lines arrive.
-It does not draw a map and ships no images.
+## What it renders
 
-The stub:
+- **Cell (grid) mode** — `assets/s_map_small.png` masked per cell by the live
+  `map_full` mask (`'2'` drawn, `'1'` rim and `'0'` hidden stay invisible);
+  24×16 canonical cells at `(3 + col*24, 3 + row*16)`. Initial zoom `1.25` CSS
+  px per canonical px, showing more locations at once.
+- **Painted mode** — `assets/s_map_zoom.webp`, `s_map_zoom2.webp`,
+  `s_map_zoom3.webp` laid side by side (`x = 0, 3440, 6880` painted px),
+  clipped to the same `'2'` cells, 96×64 per cell. Initial zoom `3.0` CSS px
+  per canonical px, so the painted details are larger and sharper.
+- The player marker and current-cell highlight use
+  `state.map_marker_clamped` (fallback `map_pos`): grid px `(x*24, y*16)`,
+  painted px `(x*96, y*64)`.
+- Markers from `markers.items` use `marker.x/y` + `sprite` in cell mode and
+  `marker.x_zoom/y_zoom` + `sprite_zoom` in painted mode, with PNG sprites and
+  metadata from `assets/markers/`. Unknown sprites fall back to a dot.
+- Controls use inline SVG icons. There is no status badge, no debug HUD, no
+  counters and no `window.__wd`.
 
-- loads `/droiddeck/bridge.js` and uses only `droiddeck.onStatus` and
-  `droiddeck.onMessage`;
-- is plain HTML/CSS/JS compatible with Chromium 109 (DroidDeck's WebView);
-- fits the 538×405 CSS px bottom screen and switches to a 2-column layout in
-  portrait/narrow boxes;
-- shows connection status, player cell, map position, saved room, opened cell
-  count (characters `'2'` in the latest mask), marker count, packet counter and
-  map/marker revisions;
-- exposes `window.__wd` for debugging (`status`, `messages`, `types`, `state`,
-  `map`, `markers`, `mapMaskOk`, `openedCells`, `markerCount`).
+## Camera and controls
 
-Preview it in a desktop browser with the synthetic sample data:
+The camera is defined in canonical map coordinates (grid sprite pixels, 24×16
+per cell) with a center point and zoom. Both modes share it:
+
+- **Zoom**: touch pinch only. Zoom is clamped to `0.08…4.5` CSS px per
+  canonical px in cell mode and `0.15…4.5` in painted mode, zooming around the
+  pinch midpoint.
+- **Pan**: touch drag or mouse drag over the canvas; the camera is clamped to
+  the map bounds with one cell of overscroll margin, and can be zoomed out far
+  enough to view the whole map.
+- **Style button** (`styleBtn`): switches Cell ↔ Painted, persisted in
+  `localStorage` under `wd_map_style`. Switching keeps the canonical viewport
+  center; if the user has not manually panned/zoomed it adopts the new mode's
+  initial zoom, and after any manual pan/zoom it keeps the exact canonical
+  viewport.
+- **Center & follow button** (`followBtn`): centers the viewport on the player
+  and enables continuous camera tracking; a manual map drag disables follow,
+  while zooming preserves it. The button shows an active state.
+- **Smoothing**: the player marker and cell highlight use a `0.18s linear` CSS
+  transform transition and the followed camera eases toward the live player
+  position each frame; transitions are disabled during direct touch pan/pinch
+  and snapping camera changes.
+
+The waiting/loading overlay is only shown until the map and style artwork are
+available; there is no connection status display.
+
+## Preview and test
 
 ```sh
 python3 tools/preview.py .
 # open http://127.0.0.1:8765/
 ```
 
-The page requests no permissions yet (`permissions: []`).
+The preview bridge replays `preview/sample.txt` and logs page `send()` calls.
+The sample is synthetic (a small generated mask, fake room/positions/markers),
+not extracted from the game.
 
-## Planned map page
+Test on a device with `droiddeckctl companion push . --app 3699590` after a
+full game restart.
 
-The real frontend will be built from the working probe page (live map in grid
-and painted styles, style switch saved in `localStorage`, auto-fit of the
-opened-cell bbox, player marker/highlight from `map_marker_clamped`, live map
-markers, waiting/connected states). Its protocol and geometry are documented
-in [`PROTOCOL.md`](PROTOCOL.md).
+## Package rules
 
-Before replacing the stub, decide and implement how the map page gets its
-visuals **without bundling game assets**:
-
-- The package must not contain extracted game sprites, marker icons, map pages,
-  screenshots, saves, `data.win` or other game-derived art. The probe package
-  used extracted `s_map_small` / `s_map_zoom*` WebP files and marker PNGs; those
-  must not be copied here.
-- Allowed options for the future page:
-  - read art from the game folder at runtime via `droiddeck.gameFileUrl()` /
-    `droiddeck.readGameFile()` and add the `game-files:read` permission if the
-    required files are available loose in the game folder;
-  - have the game-side backend expose/generate the needed map and marker data
-    (for example a local endpoint or files written inside the game prefix),
-    keeping original artwork out of the package archive;
-  - draw a fully procedural/schematic map from the `map_full` mask, player
-    position and marker list without using game artwork (this already looks
-    useful with only the `'2'` cell mask).
-- Any new `install.files` payload must not include game assets either.
-- Check the DroidDeck catalog rules and template `AGENTS.md` before publishing:
-  pages must not rely on network access beyond the bridge, must stay within
-  the 64 MiB / 4000 entry package limits, and must request only permissions
-  they actually use.
-
-Other follow-ups for the real page:
-
-- render grid and painted styles from the live `map` mask (only `'2'` cells);
-- use `state.map_marker_clamped` for the player marker at `(x*24, y*16)` grid
-  or `(x*96, y*64)` painted, and highlight the current cell;
-- draw markers from `markers.items` with `marker.x/y` + `sprite` (grid,
-  scale ×0.25) or `marker.x_zoom/y_zoom` + `sprite_zoom` (painted, scale ×1.0),
-  falling back to a dot for unknown sprites;
-- keep a clear waiting state and never assume `map`/`markers` arrived before
-  the page loaded (see the reconnect note in `PROTOCOL.md`);
-- preview with `preview/sample.txt` and test on a device with
-  `droiddeckctl companion push . --app 3699590` after a full game restart.
-
-## Package rules recap
-
-- No game assets anywhere in the package archive. `preview/sample.txt` is
-  synthetic test data, not game data.
-- Frontend files live in `page/`; the only runtime payload besides the page is
-  `game/WINMM.dll` (`companion.json` `install.files`).
-- `tools/pack.py` packs only `companion.json`, `page/` and `game/` into the
+- Frontend files live in `page/`; `page/assets/` contains the map and marker
+  sprites from the probe companion.
+- The only other runtime payload is `game/WINMM.dll` (`companion.json`
+  `install.files`).
+- `tools/pack.py` packs `companion.json`, `page/` and `game/` into the
   `.ddcompanion` zip; development files stay in the repository.

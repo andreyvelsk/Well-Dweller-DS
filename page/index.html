@@ -3,277 +3,973 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-  <title>Well Dweller Map</title>
+  <title>Well Dweller — Map</title>
   <script src="/droiddeck/bridge.js"></script>
   <style>
     :root {
       --bg: #0b0f16;
-      --panel: rgba(17, 24, 36, 0.88);
+      --panel: rgba(14, 19, 29, 0.84);
       --line: rgba(255, 255, 255, 0.1);
       --text: #e8edf5;
       --dim: #8d98aa;
       --accent: #ffbf47;
-      --ok: #6fe394;
-      --warn: #e9c45f;
-      --bad: #ff7373;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       height: 100%;
       overflow: hidden;
-      background: radial-gradient(120% 90% at 50% 40%, #121a28 0%, #0b0f16 62%, #080b10 100%);
+      background: radial-gradient(120% 90% at 50% 42%, #121a28 0%, #0b0f16 62%, #080b10 100%);
       color: var(--text);
       font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       -webkit-user-select: none;
       user-select: none;
       -webkit-tap-highlight-color: transparent;
     }
-    main {
+    #map {
+      position: fixed;
+      inset: 0;
+      width: 100%;
       height: 100%;
-      padding: 12px;
+      display: block;
+      touch-action: none;
+      cursor: grab;
+    }
+    #map.dragging { cursor: grabbing; }
+
+    .controls {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      align-items: stretch;
+      gap: 8px;
+      z-index: 6;
     }
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex: 0 0 auto;
-    }
-    h1 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 700;
-      letter-spacing: 0.01em;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .status {
+    .ctl {
+      appearance: none;
+      -webkit-appearance: none;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      flex: 0 0 auto;
-      padding: 4px 10px;
-      border-radius: 999px;
+      justify-content: center;
+      width: 46px;
+      height: 46px;
+      padding: 0;
+      border-radius: 14px;
       border: 1px solid var(--line);
       background: var(--panel);
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--dim);
+      color: var(--text);
+      cursor: pointer;
+      touch-action: manipulation;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.08s ease;
     }
-    .status::before {
-      content: "";
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--dim);
+    .ctl svg {
+      width: 22px;
+      height: 22px;
+      display: block;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      pointer-events: none;
     }
-    .status.connected { color: var(--ok); }
-    .status.connected::before { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-    .status.port_busy { color: var(--bad); }
-    .status.port_busy::before { background: var(--bad); }
-    .status.waiting { color: var(--warn); }
-    .status.waiting::before { background: var(--warn); }
-    .grid {
-      flex: 1 1 auto;
-      min-height: 0;
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      grid-auto-rows: minmax(0, 1fr);
-      gap: 8px;
+    .ctl:active { transform: scale(0.94); background: rgba(255, 191, 71, 0.22); border-color: rgba(255, 191, 71, 0.5); }
+    .ctl:focus { outline: none; }
+    .ctl:focus-visible { outline: 2px solid rgba(255, 191, 71, 0.75); outline-offset: 2px; }
+    .ctl.active {
+      color: #1b1405;
+      background: var(--accent);
+      border-color: rgba(255, 223, 143, 0.85);
     }
-    .card {
-      min-width: 0;
-      padding: 8px 10px;
-      border-radius: 10px;
-      border: 1px solid var(--line);
-      background: var(--panel);
+    .ctl .only-painted { display: none; }
+    .ctl[data-style="painted"] .only-grid { display: none; }
+    .ctl[data-style="painted"] .only-painted { display: block; }
+
+    #empty {
+      position: fixed;
+      inset: 0;
       display: flex;
       flex-direction: column;
+      align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 6px;
+      padding: 60px 28px 40px;
+      text-align: center;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+      z-index: 4;
     }
-    .label {
-      color: var(--dim);
-      font-size: 10px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    #empty.hidden { opacity: 0; }
+    #emptyTitle { font-size: 16px; font-weight: 600; }
+    #emptySub { color: var(--dim); font-size: 12px; max-width: 320px; }
+
+    #cellHighlight {
+      position: absolute;
+      left: 0;
+      top: 0;
+      display: none;
+      pointer-events: none;
+      background: rgba(255, 191, 71, 0.13);
+      border: 1px solid rgba(255, 191, 71, 0.55);
+      z-index: 2;
+      will-change: transform, width, height;
+      transition: transform 0.18s linear, width 0.18s linear, height 0.18s linear;
     }
-    .value {
-      font-size: 16px;
-      font-weight: 650;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    #playerMarker {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 18px;
+      height: 18px;
+      margin: -9px 0 0 -9px;
+      display: none;
+      pointer-events: none;
+      will-change: transform;
+      z-index: 3;
+      transition: transform 0.18s linear;
     }
-    .value.small { font-size: 12px; font-weight: 500; color: var(--dim); }
-    footer {
-      flex: 0 0 auto;
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      color: var(--dim);
-      font-size: 10px;
-      line-height: 1.3;
+    #playerMarker.visible { display: block; }
+    body.interacting #playerMarker,
+    body.interacting #cellHighlight,
+    body.snapping #playerMarker,
+    body.snapping #cellHighlight { transition: none; }
+    #playerMarker::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 20px;
+      height: 20px;
+      margin: -10px 0 0 -10px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 191, 71, 0.55) 0%, rgba(255, 191, 71, 0.22) 46%, rgba(255, 191, 71, 0) 72%);
+      animation: pulse 1.8s ease-in-out infinite;
     }
-    footer .hint { text-align: right; }
-    @media (orientation: portrait), (max-width: 430px) {
-      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .value { font-size: 14px; }
+    #playerMarker::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 12px;
+      height: 12px;
+      margin: -6px 0 0 -6px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #fffaf0;
+      box-shadow: 0 0 0 1.5px rgba(24, 16, 2, 0.85), 0 1px 6px rgba(0, 0, 0, 0.7);
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(0.72); opacity: 0.8; }
+      50% { transform: scale(1.28); opacity: 0.3; }
+    }
+    @media (max-width: 440px) {
+      .ctl { width: 42px; height: 42px; border-radius: 12px; }
+      .controls { right: 8px; bottom: 8px; gap: 6px; }
     }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>Well Dweller Map</h1>
-      <div id="status" class="status waiting">Waiting for the game…</div>
-    </header>
-    <section class="grid" aria-live="polite">
-      <div class="card">
-        <div class="label">Player cell</div>
-        <div id="cell" class="value">—</div>
-      </div>
-      <div class="card">
-        <div class="label">Map position</div>
-        <div id="map-pos" class="value">—</div>
-      </div>
-      <div class="card">
-        <div class="label">Saved room</div>
-        <div id="room" class="value">—</div>
-      </div>
-      <div class="card">
-        <div class="label">Opened cells</div>
-        <div id="opened" class="value">—</div>
-      </div>
-      <div class="card">
-        <div class="label">Map markers</div>
-        <div id="markers" class="value">—</div>
-      </div>
-      <div class="card">
-        <div class="label">Live packets</div>
-        <div id="packets" class="value">0</div>
-      </div>
-    </section>
-    <footer>
-      <span id="revisions">Awaiting state, map and markers lines.</span>
-      <span class="hint">Placeholder page — full map view is coming.</span>
-    </footer>
-  </main>
+  <canvas id="map" aria-label="Well Dweller map"></canvas>
+  <div id="cellHighlight"></div>
+  <div id="playerMarker"></div>
+
+  <div id="empty">
+    <div id="emptyTitle">Waiting for the game…</div>
+    <div id="emptySub">Launch Well Dweller with this companion enabled.</div>
+  </div>
+
+  <div class="controls" role="toolbar" aria-label="Map controls">
+    <button id="styleBtn" class="ctl" type="button" data-style="grid" title="Map mode" aria-label="Switch map mode">
+      <svg class="only-grid" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="4" y="4" width="6" height="6" rx="1"></rect>
+        <rect x="14" y="4" width="6" height="6" rx="1"></rect>
+        <rect x="4" y="14" width="6" height="6" rx="1"></rect>
+        <rect x="14" y="14" width="6" height="6" rx="1"></rect>
+      </svg>
+      <svg class="only-painted" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2"></rect>
+        <path d="M4 16l4.5-4.5 3.5 3.5 3-3 5 5"></path>
+        <circle cx="8" cy="8.5" r="1.4"></circle>
+      </svg>
+    </button>
+    <button id="followBtn" class="ctl" type="button" title="Center and follow player" aria-label="Center and follow player" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="5.5"></circle>
+        <path d="M12 2.5v3.5M12 18v3.5M2.5 12H6M18 12h3.5"></path>
+        <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>
+      </svg>
+    </button>
+  </div>
+
   <script>
-    "use strict";
-    (function () {
-      var statusEl = document.getElementById("status");
-      var cellEl = document.getElementById("cell");
-      var mapPosEl = document.getElementById("map-pos");
-      var roomEl = document.getElementById("room");
-      var openedEl = document.getElementById("opened");
-      var markersEl = document.getElementById("markers");
-      var packetsEl = document.getElementById("packets");
-      var revisionsEl = document.getElementById("revisions");
+  "use strict";
+  (function () {
+    // Canonical world units are grid-map pixels (24×16 per cell). Painted map
+    // pages are 4× larger (96×64 per cell), drawn scaled by 1/4 into the same
+    // canonical coordinate system, so both styles share one camera.
+    var CELL_W = 24, CELL_H = 16, ORIGIN_X = 3, ORIGIN_Y = 3;
+    var COLS = 106, MAP_LEN = 6719;
+    var SPRITE_URL = "assets/s_map_small.png";
+    var SPRITE_W = 2580, SPRITE_H = 900;
 
-      var wd = window.__wd = {
-        status: "waiting",
-        messages: 0,
-        types: {},
-        state: null,
-        map: null,
-        markers: null,
-        mapMaskOk: false,
-        openedCells: null,
-        markerCount: null
+    var P_PAGE_W = 3440, P_PAGE_H = 3520;
+    var P_PAGE_DEFS = [
+      { name: "s_map_zoom", url: "assets/s_map_zoom.webp", x: 0 },
+      { name: "s_map_zoom2", url: "assets/s_map_zoom2.webp", x: P_PAGE_W },
+      { name: "s_map_zoom3", url: "assets/s_map_zoom3.webp", x: P_PAGE_W * 2 }
+    ];
+
+    var WORLD_W = SPRITE_W;
+    var WORLD_H = SPRITE_H;
+    var STYLE_KEY = "wd_map_style";
+    // Initial zoom: cell/grid shows more locations, painted is closer so the
+    // richer artwork is readable.
+    var DEFAULT_ZOOM = { grid: 0.9, painted: 3.0 };
+    var MIN_ZOOM = { grid: 0.08, painted: 0.15 };
+    var MAX_ZOOM = { grid: 4.5, painted: 4.5 };
+    var MARKER_META_URL = "assets/markers/markers.json";
+    var MARKER_SCALE = 0.25; // marker sprite px -> canonical px
+
+    var canvas = document.getElementById("map");
+    var ctx = canvas.getContext("2d");
+    var playerMarkerEl = document.getElementById("playerMarker");
+    var cellHighlightEl = document.getElementById("cellHighlight");
+    var styleBtnEl = document.getElementById("styleBtn");
+    var followBtnEl = document.getElementById("followBtn");
+    var emptyEl = document.getElementById("empty");
+    var emptyTitleEl = document.getElementById("emptyTitle");
+    var emptySubEl = document.getElementById("emptySub");
+
+    function loadStyle() {
+      try {
+        var s = localStorage.getItem(STYLE_KEY);
+        if (s === "cell" || s === "grid") return "grid";
+        if (s === "painted") return "painted";
+      } catch (_) {}
+      return "grid";
+    }
+
+    function clamp(v, lo, hi) {
+      return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    var style = loadStyle();
+    var mapMask = null;
+    var mapBBox = null;
+    var markerItems = [];
+    var state = null;
+
+    var camera = {
+      x: WORLD_W / 2,
+      y: WORLD_H / 2,
+      zoom: DEFAULT_ZOOM[style],
+      follow: false,
+      touched: false
+    };
+    var initialCentered = false;
+    var playerTarget = null;
+    var smoothPlayer = null;
+    var animFrame = null;
+    var lastAnimTs = 0;
+
+    var viewW = 538, viewH = 405, dpr = 1;
+    var renderQueued = false;
+
+    // Offscreen grid sprite with only mask '2' cells copied.
+    var maskedCanvas = document.createElement("canvas");
+    maskedCanvas.width = SPRITE_W;
+    maskedCanvas.height = SPRITE_H;
+    var maskedCtx = maskedCanvas.getContext("2d");
+    var sprite = new Image();
+    var imageLoaded = false;
+    var imageError = false;
+    var maskDirty = false;
+
+    sprite.onload = function () {
+      imageLoaded = true;
+      imageError = false;
+      SPRITE_W = sprite.naturalWidth || SPRITE_W;
+      SPRITE_H = sprite.naturalHeight || SPRITE_H;
+      maskedCanvas.width = SPRITE_W;
+      maskedCanvas.height = SPRITE_H;
+      maskedCtx = maskedCanvas.getContext("2d");
+      maskDirty = true;
+      requestRender();
+      updateEmpty();
+    };
+    sprite.onerror = function () {
+      imageLoaded = false;
+      imageError = true;
+      requestRender();
+      updateEmpty();
+    };
+    sprite.src = SPRITE_URL;
+
+    var paintedPages = [];
+    var paintedLoadedCount = 0;
+    var paintedErrors = {};
+    P_PAGE_DEFS.forEach(function (def) {
+      paintedErrors[def.name] = false;
+      var img = new Image();
+      var page = { name: def.name, url: def.url, x: def.x, img: img };
+      img.onload = function () {
+        paintedLoadedCount++;
+        requestRender();
+        updateEmpty();
       };
+      img.onerror = function () {
+        paintedErrors[def.name] = true;
+        requestRender();
+        updateEmpty();
+      };
+      img.src = def.url;
+      paintedPages.push(page);
+    });
 
-      function setStatus(status) {
-        wd.status = status || "waiting";
-        var label = "Waiting for the game…";
-        if (wd.status === "connected") label = "Connected";
-        else if (wd.status === "port_busy") label = "Port busy";
-        statusEl.className = "status " + wd.status;
-        statusEl.textContent = label;
-        updateRevisions();
+    var markerMeta = {};
+    var markerImages = {};
+    function loadMarkerAssets() {
+      if (!window.fetch) return;
+      fetch(MARKER_META_URL).then(function (r) { return r.json(); }).then(function (meta) {
+        Object.keys(meta).forEach(function (name) {
+          markerMeta[name] = meta[name];
+          var img = new Image();
+          img.onload = function () {
+            markerImages[name] = img;
+            requestRender();
+          };
+          img.src = "assets/markers/" + meta[name].file;
+        });
+      }).catch(function () {});
+    }
+    loadMarkerAssets();
+
+    function isDrawnCell(mask, i) {
+      return mask.charCodeAt(i) === 50; // '2'
+    }
+
+    function computeMapBBox(mask) {
+      var minC = COLS, maxC = -1, minR = 9999, maxR = -1;
+      var n = Math.min(mask.length, MAP_LEN);
+      for (var i = 0; i < n; i++) {
+        if (!isDrawnCell(mask, i)) continue;
+        var c = i % COLS, r = (i / COLS) | 0;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
       }
+      if (maxC < 0) return null;
+      return {
+        x0: minC * CELL_W,
+        y0: minR * CELL_H,
+        x1: (maxC + 1) * CELL_W,
+        y1: (maxR + 1) * CELL_H
+      };
+    }
 
-      function fmtNumber(value, digits) {
-        if (typeof value !== "number" || !isFinite(value)) return "—";
-        return value.toFixed(digits);
-      }
+    function validMapPos(x, y) {
+      return typeof x === "number" && typeof y === "number" && isFinite(x) && isFinite(y) &&
+        !(x === 0 && y === 0);
+    }
 
-      function updateRevisions() {
-        var parts = [];
-        if (wd.state) parts.push("state");
-        if (wd.map) parts.push("map rev " + wd.map.rev);
-        if (wd.markers) parts.push("markers rev " + wd.markers.rev);
-        revisionsEl.textContent = parts.length ? "Live: " + parts.join(" · ") : "Awaiting state, map and markers lines.";
-      }
-
-      function applyState(state) {
-        wd.state = state;
-        var cell = state && state.cell;
-        cellEl.textContent = (cell && cell.length === 2) ? cell[0] + ", " + cell[1] : "—";
-        var pos = state && state.map_pos;
-        mapPosEl.textContent = pos ? fmtNumber(pos.x, 2) + ", " + fmtNumber(pos.y, 2) : "—";
-        roomEl.textContent = (state && state.saved_room) ? String(state.saved_room) : "—";
-      }
-
-      function applyMap(map) {
-        if (!map || typeof map.mask !== "string") return;
-        var mask = map.mask;
-        var opened = 0;
-        for (var i = 0; i < mask.length; i++) {
-          if (mask.charAt(i) === "2") opened++;
+    function getPlayerMapPos(st) {
+      if (!st) return null;
+      var cx = st.map_marker_clamped && st.map_marker_clamped.x;
+      var cy = st.map_marker_clamped && st.map_marker_clamped.y;
+      if (validMapPos(cx, cy)) return { x: cx, y: cy };
+      var mx = st.map_pos && st.map_pos.x, my = st.map_pos && st.map_pos.y;
+      if (!validMapPos(mx, my)) {
+        mx = null;
+        if (st.room_origin && st.player &&
+            typeof st.room_origin.x === "number" && typeof st.room_origin.y === "number" &&
+            typeof st.player.x === "number" && typeof st.player.y === "number") {
+          var fx = st.room_origin.x + st.player.x / 2560;
+          var fy = st.room_origin.y + st.player.y / 1440;
+          if (validMapPos(fx, fy)) {
+            mx = fx;
+            my = fy;
+          }
         }
-        var expected = typeof map.len === "number" ? map.len : 6719;
-        wd.map = map;
-        wd.mapMaskOk = mask.length === expected;
-        wd.openedCells = opened;
-        openedEl.textContent = wd.mapMaskOk ? String(opened) : opened + " (bad mask)";
       }
+      if (!validMapPos(mx, my)) return null;
+      return { x: mx, y: my };
+    }
 
-      function applyMarkers(message, items) {
-        var count = (typeof message.count === "number") ? message.count : (items ? items.length : 0);
-        wd.markers = { rev: message.rev, count: count };
-        wd.markerCount = count;
-        markersEl.textContent = String(count);
+    function getPlayerWorld() {
+      var pos = getPlayerMapPos(state);
+      if (!pos) return null;
+      return { x: pos.x * CELL_W, y: pos.y * CELL_H };
+    }
+
+    function styleError() {
+      if (style === "painted") {
+        for (var i = 0; i < P_PAGE_DEFS.length; i++) {
+          if (paintedErrors[P_PAGE_DEFS[i].name]) return P_PAGE_DEFS[i].url;
+        }
+        return null;
       }
+      return imageError ? SPRITE_URL : null;
+    }
 
-      droiddeck.onStatus(function (status) {
-        setStatus(status);
+    function styleReady() {
+      if (style === "painted") return paintedLoadedCount === paintedPages.length;
+      return imageLoaded;
+    }
+
+    function clampCamera() {
+      var halfW = viewW / (2 * camera.zoom);
+      var halfH = viewH / (2 * camera.zoom);
+      var marginX = CELL_W;
+      var marginY = CELL_H;
+      var minX = Math.min(WORLD_W / 2, halfW - marginX);
+      var maxX = Math.max(WORLD_W / 2, WORLD_W - halfW + marginX);
+      var minY = Math.min(WORLD_H / 2, halfH - marginY);
+      var maxY = Math.max(WORLD_H / 2, WORLD_H - halfH + marginY);
+      camera.x = clamp(camera.x, minX, maxX);
+      camera.y = clamp(camera.y, minY, maxY);
+    }
+
+    function worldToScreen(wx, wy) {
+      return {
+        x: viewW / 2 + (wx - camera.x) * camera.zoom,
+        y: viewH / 2 + (wy - camera.y) * camera.zoom
+      };
+    }
+
+    function screenToWorld(sx, sy) {
+      return {
+        x: camera.x + (sx - viewW / 2) / camera.zoom,
+        y: camera.y + (sy - viewH / 2) / camera.zoom
+      };
+    }
+
+    function updateEmpty() {
+      if (mapMask && styleReady()) {
+        emptyEl.className = "hidden";
+        return;
+      }
+      emptyEl.className = "";
+      var err = styleError();
+      if (err) {
+        emptyTitleEl.textContent = "Map image failed to load";
+        emptySubEl.textContent = err + " is missing from the package.";
+      } else if (mapMask && !styleReady()) {
+        emptyTitleEl.textContent = "Loading map…";
+        emptySubEl.textContent = style === "painted" ? "Loading painted map pages…" : "";
+      } else {
+        emptyTitleEl.textContent = "Waiting for the game…";
+        emptySubEl.textContent = "Launch Well Dweller with this companion enabled.";
+      }
+    }
+
+    function updateStyleButton() {
+      styleBtnEl.setAttribute("data-style", style);
+      var current = style === "painted" ? "Painted" : "Cell";
+      var next = style === "painted" ? "Cell" : "Painted";
+      styleBtnEl.title = "Map mode: " + current + " (switch to " + next + ")";
+      styleBtnEl.setAttribute("aria-label", "Switch map mode, current " + current);
+    }
+
+    function updateFollowButton() {
+      followBtnEl.classList.toggle("active", camera.follow);
+      followBtnEl.setAttribute("aria-pressed", camera.follow ? "true" : "false");
+      var label = camera.follow ? "Following player (drag map to stop)" : "Center and follow player";
+      followBtnEl.title = label;
+      followBtnEl.setAttribute("aria-label", label);
+    }
+
+    function snapOverlay() {
+      document.body.classList.add("snapping");
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          document.body.classList.remove("snapping");
+        });
       });
+    }
 
-      droiddeck.onMessage(function (line) {
-        wd.messages++;
-        packetsEl.textContent = String(wd.messages);
-        var message;
-        try {
-          message = JSON.parse(line);
-        } catch (error) {
+    function resizeCanvas() {
+      viewW = window.innerWidth || document.documentElement.clientWidth || 538;
+      viewH = window.innerHeight || document.documentElement.clientHeight || 405;
+      dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      var pw = Math.round(viewW * dpr), ph = Math.round(viewH * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      canvas.style.width = viewW + "px";
+      canvas.style.height = viewH + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function rebuildMasked() {
+      maskDirty = false;
+      if (!mapMask || !imageLoaded) return;
+      maskedCtx.clearRect(0, 0, SPRITE_W, SPRITE_H);
+      var mask = mapMask;
+      for (var r = 0; r * COLS < mask.length; r++) {
+        var sy = ORIGIN_Y + r * CELL_H;
+        if (sy >= SPRITE_H) break;
+        var h = Math.min(CELL_H, SPRITE_H - sy);
+        for (var c = 0; c < COLS; c++) {
+          var i = r * COLS + c;
+          if (i >= mask.length) break;
+          if (!isDrawnCell(mask, i)) continue;
+          var sx = ORIGIN_X + c * CELL_W;
+          if (sx >= SPRITE_W) break;
+          var w = Math.min(CELL_W, SPRITE_W - sx);
+          maskedCtx.drawImage(sprite, sx, sy, w, h, sx, sy, w, h);
+        }
+      }
+    }
+
+    function drawGridMap(zoom) {
+      if (!imageLoaded) return;
+      var halfW = viewW / (2 * zoom);
+      var halfH = viewH / (2 * zoom);
+      var vx0 = Math.max(0, camera.x - halfW);
+      var vy0 = Math.max(0, camera.y - halfH);
+      var vx1 = Math.min(SPRITE_W, camera.x + halfW);
+      var vy1 = Math.min(SPRITE_H, camera.y + halfH);
+      if (vx1 <= vx0 || vy1 <= vy0) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(maskedCanvas, vx0, vy0, vx1 - vx0, vy1 - vy0, vx0, vy0, vx1 - vx0, vy1 - vy0);
+    }
+
+    function drawPaintedMap(zoom) {
+      if (!mapMask || paintedLoadedCount !== paintedPages.length) return;
+      var mask = mapMask;
+      var halfW = viewW / (2 * zoom);
+      var halfH = viewH / (2 * zoom);
+      var c0 = clamp(Math.floor((camera.x - halfW) / CELL_W) - 1, 0, COLS - 1);
+      var c1 = clamp(Math.ceil((camera.x + halfW) / CELL_W) + 1, 0, COLS - 1);
+      var r0 = clamp(Math.floor((camera.y - halfH) / CELL_H) - 1, 0, 63);
+      var r1 = clamp(Math.ceil((camera.y + halfH) / CELL_H) + 1, 0, 63);
+      var pageW = P_PAGE_W / 4, pageH = P_PAGE_H / 4;
+
+      ctx.save();
+      ctx.beginPath();
+      for (var r = r0; r <= r1; r++) {
+        var rowBase = r * COLS;
+        for (var c = c0; c <= c1; c++) {
+          var i = rowBase + c;
+          if (i >= mask.length || !isDrawnCell(mask, i)) continue;
+          ctx.rect(c * CELL_W, r * CELL_H, CELL_W, CELL_H);
+        }
+      }
+      ctx.clip();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      for (var p = 0; p < paintedPages.length; p++) {
+        var pg = paintedPages[p];
+        var px = pg.x / 4;
+        if (px >= camera.x + halfW || px + pageW <= camera.x - halfW) continue;
+        ctx.drawImage(pg.img, px, 0, pageW, pageH);
+      }
+      ctx.restore();
+    }
+
+    function drawMarkers(zoom) {
+      if (!markerItems.length) return;
+      var painted = style === "painted";
+      ctx.save();
+      for (var i = 0; i < markerItems.length; i++) {
+        var m = markerItems[i];
+        if (!m) continue;
+        var gx = painted ? (typeof m.x_zoom === "number" ? m.x_zoom : m.x)
+                         : (typeof m.x === "number" ? m.x : m.x_zoom);
+        var gy = painted ? (typeof m.y_zoom === "number" ? m.y_zoom : m.y)
+                         : (typeof m.y === "number" ? m.y : m.y_zoom);
+        if (typeof gx !== "number" || typeof gy !== "number" || !isFinite(gx) || !isFinite(gy)) continue;
+        var sp = worldToScreen(gx * CELL_W, gy * CELL_H);
+        if (sp.x < -80 || sp.y < -80 || sp.x > viewW + 80 || sp.y > viewH + 80) continue;
+        var name = painted ? (m.sprite_zoom || m.sprite) : (m.sprite || m.sprite_zoom);
+        var img = name && markerImages[name];
+        var meta = name && markerMeta[name];
+        if (img && meta) {
+          var k = MARKER_SCALE * zoom;
+          ctx.drawImage(
+            img,
+            sp.x - meta.ox * k,
+            sp.y - meta.oy * k,
+            meta.w * k,
+            meta.h * k
+          );
+        } else {
+          var r = Math.max(2.5, Math.min(7, 4 * zoom));
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(255, 191, 71, 0.9)";
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = "rgba(24, 16, 2, 0.85)";
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    function updateOverlay() {
+      if (!mapMask || !styleReady()) {
+        playerMarkerEl.className = "";
+        cellHighlightEl.style.display = "none";
+        return;
+      }
+      var world = null;
+      if (camera.follow && smoothPlayer) {
+        world = smoothPlayer;
+      } else {
+        var pos = getPlayerMapPos(state);
+        if (pos) world = { x: pos.x * CELL_W, y: pos.y * CELL_H };
+      }
+      if (!world) {
+        playerMarkerEl.className = "";
+        cellHighlightEl.style.display = "none";
+        return;
+      }
+      var sp = worldToScreen(world.x, world.y);
+      playerMarkerEl.style.transform = "translate(" + sp.x.toFixed(2) + "px," + sp.y.toFixed(2) + "px)";
+      playerMarkerEl.className = "visible";
+
+      var painted = style === "painted";
+      var col = clamp(Math.floor(world.x / CELL_W), 0, COLS - 1);
+      var row = clamp(Math.floor(world.y / CELL_H), 0, 63);
+      var cx = painted ? col * CELL_W : ORIGIN_X + col * CELL_W;
+      var cy = painted ? row * CELL_H : ORIGIN_Y + row * CELL_H;
+      var tl = worldToScreen(cx, cy);
+      var cw = CELL_W * camera.zoom, ch = CELL_H * camera.zoom;
+      cellHighlightEl.style.display = "block";
+      cellHighlightEl.style.width = cw.toFixed(2) + "px";
+      cellHighlightEl.style.height = ch.toFixed(2) + "px";
+      cellHighlightEl.style.transform = "translate(" + tl.x.toFixed(2) + "px," + tl.y.toFixed(2) + "px)";
+    }
+
+    function render() {
+      renderQueued = false;
+      resizeCanvas();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, viewW, viewH);
+      clampCamera();
+
+      if (maskDirty) rebuildMasked();
+      if (!mapMask || !styleReady()) {
+        updateEmpty();
+        updateOverlay();
+        return;
+      }
+
+      var zoom = camera.zoom;
+      ctx.save();
+      ctx.translate(viewW / 2, viewH / 2);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-camera.x, -camera.y);
+      if (style === "painted") drawPaintedMap(zoom);
+      else drawGridMap(zoom);
+      ctx.restore();
+
+      drawMarkers(zoom);
+      updateEmpty();
+      updateOverlay();
+    }
+
+    function requestRender() {
+      if (renderQueued) return;
+      renderQueued = true;
+      (window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); })(render);
+    }
+
+    function stepFollowAnim(ts) {
+      animFrame = null;
+      if (!camera.follow || !playerTarget) return;
+      if (!smoothPlayer) smoothPlayer = { x: playerTarget.x, y: playerTarget.y };
+      if (!lastAnimTs) lastAnimTs = ts;
+      var dt = Math.min(0.05, Math.max(0.001, (ts - lastAnimTs) / 1000));
+      lastAnimTs = ts;
+      var dx = playerTarget.x - smoothPlayer.x;
+      var dy = playerTarget.y - smoothPlayer.y;
+      if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
+        var k = 1 - Math.exp(-dt / 0.12);
+        smoothPlayer.x += dx * k;
+        smoothPlayer.y += dy * k;
+        camera.x = smoothPlayer.x;
+        camera.y = smoothPlayer.y;
+        clampCamera();
+        requestRender();
+        animFrame = requestAnimationFrame(stepFollowAnim);
+      } else {
+        smoothPlayer.x = playerTarget.x;
+        smoothPlayer.y = playerTarget.y;
+        camera.x = smoothPlayer.x;
+        camera.y = smoothPlayer.y;
+        clampCamera();
+        requestRender();
+      }
+    }
+
+    function startFollowAnim() {
+      if (animFrame != null) return;
+      lastAnimTs = 0;
+      animFrame = requestAnimationFrame(stepFollowAnim);
+    }
+
+    function centerAndFollow() {
+      camera.follow = true;
+      var p = getPlayerWorld();
+      if (p) {
+        playerTarget = { x: p.x, y: p.y };
+        smoothPlayer = { x: p.x, y: p.y };
+        camera.x = p.x;
+        camera.y = p.y;
+      } else if (mapBBox) {
+        camera.x = (mapBBox.x0 + mapBBox.x1) / 2;
+        camera.y = (mapBBox.y0 + mapBBox.y1) / 2;
+      } else {
+        camera.x = WORLD_W / 2;
+        camera.y = WORLD_H / 2;
+      }
+      initialCentered = true;
+      clampCamera();
+      snapOverlay();
+      updateFollowButton();
+      requestRender();
+    }
+
+    function setStyle(next) {
+      var s = next === "painted" ? "painted" : "grid";
+      if (s === style) return;
+      style = s;
+      try { localStorage.setItem(STYLE_KEY, style); } catch (_) {}
+      // Preserve the canonical viewport focus. Until the user manually pans
+      // or zooms, adopt the new mode's initial scale.
+      if (!camera.touched) camera.zoom = DEFAULT_ZOOM[style];
+      else camera.zoom = clamp(camera.zoom, MIN_ZOOM[style], MAX_ZOOM[style]);
+      clampCamera();
+      updateStyleButton();
+      snapOverlay();
+      requestRender();
+    }
+
+    function maybeInitialCenter(forceBox) {
+      if (camera.touched || camera.follow) return false;
+      var p = getPlayerWorld();
+      if (p && (!initialCentered || forceBox)) {
+        camera.x = p.x;
+        camera.y = p.y;
+        initialCentered = true;
+        clampCamera();
+        return true;
+      }
+      if (!initialCentered && mapBBox) {
+        camera.x = (mapBBox.x0 + mapBBox.x1) / 2;
+        camera.y = (mapBBox.y0 + mapBBox.y1) / 2;
+        clampCamera();
+        return true;
+      }
+      return false;
+    }
+
+    function handleMap(m) {
+      if (!m || typeof m.mask !== "string") return;
+      var mask = m.mask;
+      if (mask.length !== MAP_LEN && mask.length !== m.len) return;
+      mapMask = mask;
+      mapBBox = computeMapBBox(mask);
+      maskDirty = true;
+      maybeInitialCenter(true);
+      requestRender();
+    }
+
+    function handleMarkers(msg) {
+      var list = Array.isArray(msg.items) ? msg.items : (Array.isArray(msg.markers) ? msg.markers : []);
+      markerItems = list;
+      requestRender();
+    }
+
+    function handleState(st) {
+      state = st;
+      var p = getPlayerWorld();
+      if (p) {
+        if (!playerTarget) playerTarget = { x: p.x, y: p.y };
+        else {
+          playerTarget.x = p.x;
+          playerTarget.y = p.y;
+        }
+        if (!smoothPlayer) smoothPlayer = { x: p.x, y: p.y };
+        if (camera.follow) {
+          startFollowAnim();
           return;
         }
-        if (!message || typeof message !== "object") return;
-        var type = String(message.type || "unknown");
-        wd.types[type] = (wd.types[type] || 0) + 1;
-        if (type === "state") {
-          applyState(message);
-        } else if (type === "map") {
-          applyMap(message.map);
-        } else if (type === "markers") {
-          applyMarkers(message, message.items);
+        if (maybeInitialCenter()) {
+          smoothPlayer = { x: p.x, y: p.y };
+          snapOverlay();
+          requestRender();
+          return;
         }
-        updateRevisions();
-      });
+      }
+      updateOverlay();
+    }
 
-      setStatus("waiting");
-    })();
+    // Touch pan + pinch zoom (mouse drag pan works for desktop preview).
+    var pointers = new Map();
+    var gesture = null;
+
+    function pointerPos(e) {
+      var rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+
+    function startPan(id, p) {
+      gesture = {
+        type: "pan",
+        id: id,
+        startX: p.x,
+        startY: p.y,
+        centerX: camera.x,
+        centerY: camera.y,
+        moved: false
+      };
+    }
+
+    function startPinch() {
+      var pts = [];
+      pointers.forEach(function (p) { pts.push(p); });
+      if (pts.length < 2) return;
+      var a = pts[0], b = pts[1];
+      var midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+      var dist = Math.sqrt(Math.pow(a.x - b.x, 2) + Math.pow(a.y - b.y, 2));
+      gesture = {
+        type: "pinch",
+        startDist: Math.max(1, dist),
+        startZoom: camera.zoom,
+        worldMid: screenToWorld(midX, midY),
+        moved: false
+      };
+    }
+
+    canvas.addEventListener("pointerdown", function (e) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      e.preventDefault();
+      if (canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      var p = pointerPos(e);
+      pointers.set(e.pointerId, p);
+      document.body.classList.add("interacting");
+      if (pointers.size === 1) {
+        startPan(e.pointerId, p);
+        canvas.classList.add("dragging");
+      } else {
+        startPinch();
+      }
+    });
+
+    canvas.addEventListener("pointermove", function (e) {
+      if (!pointers.has(e.pointerId)) return;
+      e.preventDefault();
+      var p = pointerPos(e);
+      pointers.set(e.pointerId, p);
+      if (!gesture) return;
+      if (gesture.type === "pan" && pointers.size === 1 && gesture.id === e.pointerId) {
+        var dx = p.x - gesture.startX, dy = p.y - gesture.startY;
+        if (!gesture.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) gesture.moved = true;
+        if (!gesture.moved) return;
+        camera.x = gesture.centerX - dx / camera.zoom;
+        camera.y = gesture.centerY - dy / camera.zoom;
+        camera.touched = true;
+        if (camera.follow) {
+          camera.follow = false;
+          smoothPlayer = null;
+          updateFollowButton();
+        }
+        clampCamera();
+        requestRender();
+      } else if (gesture.type === "pinch" && pointers.size >= 2) {
+        var pts = [];
+        pointers.forEach(function (pt) { pts.push(pt); });
+        var a = pts[0], b = pts[1];
+        var midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+        var dist = Math.sqrt(Math.pow(a.x - b.x, 2) + Math.pow(a.y - b.y, 2));
+        var ratio = dist / gesture.startDist;
+        if (!gesture.moved && Math.abs(ratio - 1) > 0.01) gesture.moved = true;
+        if (!gesture.moved) return;
+        var nextZoom = clamp(gesture.startZoom * ratio, MIN_ZOOM[style], MAX_ZOOM[style]);
+        camera.zoom = nextZoom;
+        if (camera.follow) {
+          if (!smoothPlayer) {
+            var player = getPlayerWorld();
+            if (player) smoothPlayer = { x: player.x, y: player.y };
+          }
+          if (smoothPlayer) {
+            camera.x = smoothPlayer.x;
+            camera.y = smoothPlayer.y;
+          }
+        } else {
+          camera.x = gesture.worldMid.x - (midX - viewW / 2) / nextZoom;
+          camera.y = gesture.worldMid.y - (midY - viewH / 2) / nextZoom;
+        }
+        camera.touched = true;
+        clampCamera();
+        requestRender();
+      }
+    });
+
+    function endPointer(e) {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (canvas.releasePointerCapture) {
+        try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+      }
+      if (pointers.size === 1) {
+        var restId = null, restP = null;
+        pointers.forEach(function (p, id) { restId = id; restP = p; });
+        startPan(restId, restP);
+      } else if (pointers.size >= 2) {
+        startPinch();
+      } else {
+        pointers.clear();
+        gesture = null;
+        canvas.classList.remove("dragging");
+        document.body.classList.remove("interacting");
+      }
+    }
+
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+    canvas.addEventListener("lostpointercapture", function (e) {
+      if (pointers.has(e.pointerId)) endPointer(e);
+    });
+    canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+    styleBtnEl.addEventListener("click", function () {
+      setStyle(style === "grid" ? "painted" : "grid");
+    });
+    followBtnEl.addEventListener("click", centerAndFollow);
+
+    droiddeck.onMessage(function (line) {
+      var obj;
+      try { obj = JSON.parse(line); } catch (_) { return; }
+      if (!obj || typeof obj !== "object") return;
+      if (obj.type === "state") handleState(obj);
+      else if (obj.type === "map") handleMap(obj.map);
+      else if (obj.type === "markers") handleMarkers(obj);
+    });
+
+    window.addEventListener("resize", function () { requestRender(); });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", function () { requestRender(); });
+    }
+
+    updateStyleButton();
+    updateFollowButton();
+    updateEmpty();
+    resizeCanvas();
+    requestRender();
+  })();
   </script>
 </body>
 </html>

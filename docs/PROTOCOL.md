@@ -121,7 +121,7 @@ Read from live game memory, not the save file.
 Unknown sprite names should fall back to a simple drawn marker/dot on the
 page.
 
-## Map style geometry (reference for the future frontend)
+## Map style geometry (used by the frontend camera)
 
 These are the verified coordinates of the game's two map styles. **Art is not
 shipped in this package**; the future page must obtain any game artwork from
