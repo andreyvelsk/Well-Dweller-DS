@@ -187,6 +187,13 @@ All layout constants come from the selected profile. For the bundled
 - **Player position**: profile `player` locator (`base: absolute` or `image`,
   plus `x`/`y` addresses). Doubles are read from x and y; zero/non-finite
   spikes are filtered out of `player`, `raw_player` keeps the unfiltered pair.
+  At load/readiness the worker also derives the expected player coordinates
+  from the dynamically located globals block (`room_origin + player/(2560,1440)`
+  is `clamped_x/y`) and, when the profile address is missing or stale, scans RW
+  memory for the live double pair `(x, y)` 16 bytes apart, validates both
+  values and caches the discovered addresses (`player: resolved dynamically
+  ...` in the log). The profile address remains a fallback for cases where the
+  map marker is clamped at map edges.
 - **Live globals block**: located by the profile signature and checked against
   its anchor checks, because the block can move between launches. Offsets
   relative to anchor `A` for build 1.0:
@@ -262,7 +269,8 @@ If `LOCALAPPDATA` is missing, the log is written next to `WINMM.dll` as
 `wd_proxy.log`. The log records load/version, selected profile and executable
 SHA-256/size, connection attempts, anchor discovery, fast/full scan starts and
 results, game-ready state, map scans/verification/changes and marker changes.
-It never logs the token value.
+Marker resolution failures log the anchor, handle offset, runtime image base
+and resolved DS-maps pointer address. It never logs the token value.
 
 ## Profiles and game updates
 

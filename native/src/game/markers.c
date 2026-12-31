@@ -219,9 +219,12 @@ int wd_markers_discover(void) {
     uint64_t magic_addr = 0, data = 0;
     uint32_t size = 0, handle = 0;
     if (!markers_resolve_table(&magic_addr, &data, &size, &handle)) {
-        wd_log_line("markers: live handle not resolved (anchor=0x%llx handle_offset=%lld)",
+        const wd_profile *profile = wd_profile_current();
+        wd_log_line("markers: live handle not resolved (anchor=0x%llx handle_offset=%lld image_base=0x%llx ds_maps_ptr=0x%llx)",
                     (unsigned long long)g_markers_anchor,
-                    (long long)wd_profile_current()->marker_handle_offset);
+                    (long long)profile->marker_handle_offset,
+                    (unsigned long long)wd_profile_image_base(),
+                    (unsigned long long)(wd_profile_image_base() + profile->marker_ds_maps_ptr_rva));
         return 0;
     }
     g_markers_found = 1;

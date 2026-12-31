@@ -99,8 +99,10 @@ and the layered modules under `native/src/`:
   extra entry point still loads;
 - selects a memory-layout profile by the SHA-256 of `WellDweller.exe`
   (falling back to the default profile and logging the actual hash);
-- finds the live globals block by profile signature, reads player coordinates,
-  room map origin, saved room, currency and the clamped map marker;
+- finds the live globals block by profile signature, reads player coordinates
+  (with dynamic recovery from the globals-derived map position if the profile
+  player address becomes stale), room map origin, saved room, currency and the
+  clamped map marker;
 - locates the live `map_full` YYString in the game process's memory using the
   profile's fast scan range (no background full-range scans);
 - resolves the live `_map_mark_wrapper` DS map through the runtime handle at

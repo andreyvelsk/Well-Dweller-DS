@@ -56,10 +56,7 @@ int wd_globals_read_block(uint64_t anchor, uint8_t *blk, size_t cap) {
 int wd_globals_state_ready(uint64_t anchor, char *room_out, size_t roomsz) {
     const wd_profile *profile = wd_profile_current();
     uint8_t blk[4096];
-    double rx, ry, gt, ox, oy;
-    if (!wd_player_read_raw(&rx, &ry)) return 0;
-    if (!(rx > -1e7 && rx < 1e7 && ry > -1e7 && ry < 1e7)) return 0;
-    if (fabs(rx) < 1e-6 && fabs(ry) < 1e-6) return 0;
+    double rx, ry, gt, ox, oy, zx, zy;
     if (!wd_globals_read_block(anchor, blk, sizeof(blk))) return 0;
     /* A new game has no saved_room snapshot until the first save/load;
      * require gametime > 0 so the intro/tutorial (gametime == 0) is not
@@ -69,6 +66,14 @@ int wd_globals_state_ready(uint64_t anchor, char *room_out, size_t roomsz) {
     if (!wd_parse_double(blk + wd_globals_block_offset(profile->globals_origin_y_offset), &oy) ||
         !wd_parse_double(blk + wd_globals_block_offset(profile->globals_origin_x_offset), &ox)) return 0;
     if (!(oy > -1e7 && oy < 1e7 && ox > -1e7 && ox < 1e7)) return 0;
+    if (wd_parse_double(blk + wd_globals_block_offset(profile->globals_clamped_y_offset), &zy) &&
+        wd_parse_double(blk + wd_globals_block_offset(profile->globals_clamped_x_offset), &zx) &&
+        zy > -1e7 && zy < 1e7 && zx > -1e7 && zx < 1e7) {
+        wd_player_resolve_from_globals(ox, oy, zx, zy);
+    }
+    if (!wd_player_read_raw(&rx, &ry)) return 0;
+    if (!(rx > -1e7 && rx < 1e7 && ry > -1e7 && ry < 1e7)) return 0;
+    if (fabs(rx) < 1e-6 && fabs(ry) < 1e-6) return 0;
     if (roomsz) room_out[0] = 0;
     if (roomsz && !wd_parse_rv_str(blk + wd_globals_block_offset(profile->globals_saved_room_offset),
                                     room_out, roomsz)) {

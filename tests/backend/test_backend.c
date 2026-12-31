@@ -318,6 +318,42 @@ static void test_player_read_raw(void) {
     CK_INT(wd_player_read_raw(&x, NULL), 0);
 }
 
+static void test_player_resolve_dynamic(void) {
+    // Profile address is unmapped, but globals-derived coordinates locate the
+    // live player double pair at a relocated address.
+    test_mem_reset();
+    wd_player_reset_resolution();
+    test_profile_set_player(0, 0);
+    double px = 2080.0;
+    double py = 1941.9259033203125;
+    uint64_t live = test_mem_alloc(24, 8);
+    test_mem_write_double(live, px);
+    test_mem_write_double(live + 16, py);
+    double ox = 38.0, oy = 36.0;
+    double zx = ox + px / 2560.0;
+    double zy = oy + py / 1440.0;
+    CK_INT(wd_player_resolve_from_globals(ox, oy, zx, zy), 1);
+    double rx = 0, ry = 0;
+    CK_INT(wd_player_read_raw(&rx, &ry), 1);
+    ck_double(rx, px);
+    ck_double(ry, py);
+
+    // If the marker is clamped (does not match profile), the still-valid
+    // profile address is kept as the fallback.
+    wd_player_reset_resolution();
+    test_mem_reset();
+    uint64_t pxaddr = test_mem_alloc(24, 8);
+    test_mem_write_double(pxaddr, 100.5);
+    test_mem_write_double(pxaddr + 16, 200.25);
+    test_profile_set_player(pxaddr, pxaddr + 16);
+    CK_INT(wd_player_resolve_from_globals(10.0, 20.0, 15.0, 25.0), 1);
+    CK_INT(wd_player_read_raw(&rx, &ry), 1);
+    ck_double(rx, 100.5);
+    ck_double(ry, 200.25);
+    wd_player_reset_resolution();
+    test_profile_set_player(0, 0);
+}
+
 static void test_player_filter(void) {
     double ox = 0, oy = 0;
 
@@ -1321,6 +1357,7 @@ int main(void) {
         {"json helpers", test_json},
         {"rvalue decoding", test_rvalue},
         {"player read_raw", test_player_read_raw},
+        {"player dynamic resolve", test_player_resolve_dynamic},
         {"globals anchor", test_globals_anchor},
         {"globals block and readiness", test_globals_block_and_ready},
         {"messages state null values", test_messages_state_null},
