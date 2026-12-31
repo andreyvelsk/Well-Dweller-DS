@@ -159,6 +159,25 @@ droiddeckctl companion push . --app 3699590
 # fully restart Well Dweller afterwards
 ```
 
+### Device workflow in the research workspace
+
+This repository lives at `packages/well-dweller-map/` inside the Well Dweller
+research workspace, next to `packages/well-dweller-probe/`. Device helpers from
+the parent workspace stay available at `../../tools/wd.py` and
+`../../tools/cdp_eval.js`:
+
+```sh
+# from packages/well-dweller-map
+../../tools/wd.py lease acquire --purpose "well dweller map companion"
+droiddeckctl companion push . --app 3699590
+../../tools/wd.py quit && ../../tools/wd.py launch --slot 1
+../../tools/wd.py screenshot /tmp/bottom.png
+```
+
+The research workspace's `tools/wd.py`, `tools/cdp_eval.js` and
+`../droiddeck-kit` are not needed to build or pack this repository; they are
+used for device runs, log inspection and WebView debugging during development.
+
 A release zip should be attached to a tagged GitHub release and listed in
 `DroidDeck-Companions` following that repository's contribution rules.
 

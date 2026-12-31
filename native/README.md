@@ -234,7 +234,8 @@ Then fully restart Well Dweller. Useful checks:
 - `droiddeckctl companion disable 3699590` removes `WINMM.dll` and the
   launch env record (a game restart is required to unload it).
 
-To inspect the page's WebView with `chrome://inspect`, the stub exposes
+To inspect the page's WebView with `chrome://inspect` (or
+`../../tools/cdp_eval.js` from the parent research workspace), the stub exposes
 `window.__wd` with `status`, `messages`, `types`, `state`, `map`, `markers`,
 `mapMaskOk`, `openedCells` and `markerCount`.
 
