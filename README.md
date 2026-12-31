@@ -45,7 +45,7 @@ profile, the waiting overlay shows a short hint to update the companion.
 │       ├── input/          pointer pan/pinch gestures
 │       ├── ui/             toolbar, waiting overlay, player marker
 │       └── app/            App controller: state, protocol dispatch, follow animation
-├── game/
+├── game/                   build output directory (git-ignored)
 │   └── WINMM.dll           built game-side backend payload (x86-64 PE)
 ├── preview/
 │   └── sample.txt          synthetic protocol sample for desktop preview
@@ -118,9 +118,9 @@ sh native/build.sh
 
 This script regenerates `native/wd_profiles.h` from `native/profiles/*.json`
 and compiles `native/well_dweller_proxy.c`, the modules under `native/src/` and
-`native/winmm_stubs.c` into `game/WINMM.dll`. The package payload `game/WINMM.dll` is committed so the
-archive can be built without the toolchain; rebuild and commit it after
-changing the C source or a profile. Override the compiler with
+`native/winmm_stubs.c` into `game/WINMM.dll`. The package payload
+`game/WINMM.dll` is a build artifact and is git-ignored, so build it with
+`sh native/build.sh` before packing the archive. Override the compiler with
 `MINGW_CC=/path/to/x86_64-w64-mingw32-gcc`.
 
 Full backend documentation (runtime flow, profiles, memory layout, log,
@@ -179,6 +179,7 @@ Implementation notes and controls: [`docs/FRONTEND.md`](docs/FRONTEND.md).
 ## Package the companion
 
 ```sh
+sh native/build.sh
 python3 tools/pack.py .
 # -> dist/well-dweller-ds-0.2.1.ddcompanion
 ```

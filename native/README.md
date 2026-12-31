@@ -69,10 +69,11 @@ Output:
 - `native/WINMM.dll` — build artifact (ignored by git).
 - `game/WINMM.dll` — the file packed into the `.ddcompanion` archive.
 
-`game/WINMM.dll` is committed so the package can be packed without a local
-toolchain. After changing the C source or a profile, rebuild and commit the
-updated `game/WINMM.dll` (and `native/wd_profiles.h`). Verify on a real game
-run if you change the source or a profile.
+`game/WINMM.dll` is a git-ignored build artifact; build it with
+`sh native/build.sh` before packing the package. After changing the C source
+or a profile, rebuild it (which also regenerates `native/wd_profiles.h`, whose
+updated copy is committed). Verify on a real game run if you change the source
+or a profile.
 
 ## How the package loads it
 

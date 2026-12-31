@@ -6,6 +6,7 @@ venv/
 
 # Build outputs and release archives
 dist/
+game/
 *.ddcompanion
 *.dll
 *.png
