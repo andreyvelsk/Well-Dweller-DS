@@ -2,28 +2,50 @@
 
 `page/index.html` is the Well Dweller live map page. It is plain HTML/CSS/JS
 compatible with Chromium 109 (DroidDeck's WebView), touch-first, and fits the
-538×405 CSS px bottom screen as well as portrait boxes. It requests no page
-permissions (`permissions: []`) and uses only `droiddeck.onMessage`.
+538×405 CSS px bottom screen as well as portrait boxes. It requests
+`game-files:read` to extract map, marker and player artwork at runtime from
+the installed game's `data.win` (`/game/data.win`); the package ships no game
+assets or sprites. Messaging uses only `droiddeck.onMessage`.
 
 ## What it renders
 
-- **Cell (grid) mode** — `assets/s_map_small.png` masked per cell by the live
-  `map_full` mask (`'2'` drawn, `'1'` rim and `'0'` hidden stay invisible);
-  24×16 canonical cells at `(3 + col*24, 3 + row*16)`. Initial zoom `1.25` CSS
-  px per canonical px, showing more locations at once.
-- **Painted mode** — `assets/s_map_zoom.webp`, `s_map_zoom2.webp`,
-  `s_map_zoom3.webp` laid side by side (`x = 0, 3440, 6880` painted px),
-  clipped to the same `'2'` cells, 96×64 per cell. Initial zoom `3.0` CSS px
-  per canonical px, so the painted details are larger and sharper.
+- **Cell (grid) mode** — `s_map_small` (2580×900) extracted from `data.win`,
+  masked per cell by the live `map_full` mask (`'2'` drawn, `'1'` rim and
+  `'0'` hidden stay invisible); 24×16 canonical cells at `(3 + col*24,
+  3 + row*16)`. Initial zoom `0.9` CSS px per canonical px, showing more
+  locations at once.
+- **Painted mode** — `s_map_zoom`, `s_map_zoom2`, `s_map_zoom3` (each
+  3440×3520) extracted from `data.win`, cropped at 0.5× and drawn side by side
+  as three 860×880 canonical pages (`x = 0, 860, 1720`, equivalent to
+  `x = 0, 3440, 6880` painted px), clipped to the same `'2'` cells, 96×64 px
+  per cell in source space. Initial zoom `3.0` CSS px per canonical px, so
+  the painted details are larger and sharper.
 - The player marker uses `state.map_marker_clamped` (fallback `map_pos`):
   grid px `(x*24, y*16)`, painted px `(x*96, y*64)`, and is rendered with
-  the `assets/markers/s_player_map_ic.png` sprite. A spinning
-  `assets/markers/s_marker_map_zoom2.png` ring surrounds the icon.
+  `s_player_map_ic` extracted from `data.win`. A spinning ring from
+  `s_marker_map_zoom2` surrounds the icon; both are turned into data URLs
+  from runtime-extracted canvases.
 - Markers from `markers.items` use `marker.x/y` + `sprite` in cell mode and
-  `marker.x_zoom/y_zoom` + `sprite_zoom` in painted mode, with PNG sprites and
-  metadata from `assets/markers/`. Unknown sprites fall back to a dot.
-- Controls use inline SVG icons. There is no status badge, no debug HUD, no
-  counters and no `window.__wd`.
+  `marker.x_zoom/y_zoom` + `sprite_zoom` in painted mode, with sprites
+  extracted from `data.win` at runtime. Names match
+  `^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon)$`;
+  size and origin come from the game's `SPRT` entries. Unknown sprites fall
+  back to a dot.
+- Controls use inline SVG icons (UI only, not game assets). There is no
+  status badge, no debug HUD, no counters and no `window.__wd`.
+
+## Runtime artwork extraction
+
+`loadGameArtwork()` streams `/game/data.win` with `fetch()` and a
+`ReadableStream` cursor (never loading the whole 408 MB file into JS memory).
+It reads the `FORM`/`GEN8` header and chunk table, keeps `SPRT`, `TPAG` and
+`STRG`, then reads the `TXTR` table at its chunk offset. Texture entries and
+their PNG blobs are collected by absolute file offset via `StreamCursor`;
+PNG pages are decoded with `Image` and cropped into canvases with
+`sprite.width`/`height` and the `TPAG` source/target rectangles. Only the
+five texture pages containing the map, player and marker sprites are read.
+If the file is missing, unreadable, or lacks the expected chunks/sprites,
+the overlay shows the extraction error.
 
 ## Camera and controls
 
@@ -58,9 +80,14 @@ There is no debug HUD and no `window.__wd`.
 ## Preview and test
 
 ```sh
-python3 tools/preview.py .
+python3 tools/preview.py . --game-dir "/path/to/Well Dweller"
 # open http://127.0.0.1:8765/
 ```
+
+`--game-dir` serves the game folder read-only at `/game/` so the page can
+extract `data.win` artwork in a desktop browser. Without `--game-dir` the
+page still receives the synthetic protocol sample, but the overlay reports
+that `data.win` is not readable because the package ships no game art.
 
 The preview bridge replays `preview/sample.txt` and logs page `send()` calls.
 The sample is synthetic (a small generated mask, fake room/positions/markers),
@@ -71,8 +98,11 @@ full game restart.
 
 ## Package rules
 
-- Frontend files live in `page/`; `page/assets/` contains the bundled map and
-  marker sprites.
+- Frontend files live in `page/` (`index.html` only; no bundled images,
+  sprites, fonts or other game assets).
+- Game artwork and marker sprites are read from the installed game at runtime
+  through `/game/data.win`, which is why `companion.json` requests
+  `game-files:read`.
 - The only other runtime payload is `game/WINMM.dll` (`companion.json`
   `install.files`).
 - `tools/pack.py` packs `companion.json`, `page/` and `game/` into the

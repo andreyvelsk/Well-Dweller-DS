@@ -12,7 +12,11 @@
     send(text) { console.log("[droiddeck.send]", text); return true; },
     haptic() {},
     gameFileUrl(path) { return "/game/" + path; },
-    async readGameFile(path) { throw new Error("No game files in the preview: " + path); },
+    async readGameFile(path) {
+      const r = await fetch("/game/" + path);
+      if (!r.ok) throw new Error("Game file is not available in the preview: " + path);
+      return r.arrayBuffer();
+    },
   };
   window.droiddeck = api;
   fetch("/preview/sample.txt").then((r) => (r.ok ? r.text() : "")).then((text) => {

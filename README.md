@@ -11,8 +11,9 @@ needed to rebuild and extend both sides.
 - **Package id:** `well-dweller-ds`
 - **Game:** Well Dweller, Steam AppID `3699590` (tested build: 1.0, v. 9.30.2026)
 - **Link:** `tcp://127.0.0.1:27341`, lines framing, token required
-- **Status:** backend and map page work with the bundled grid and painted map
-  artwork and marker sprites (`page/assets/`).
+- **Status:** backend and map page work; all map artwork and marker sprites
+  are extracted at runtime from the installed game's `data.win` (the package
+  ships no game assets).
 
 ## What the companion shows
 
@@ -31,8 +32,7 @@ profile, the waiting overlay shows a short hint to update the companion.
 .
 ├── companion.json          DroidDeck package manifest
 ├── page/
-│   ├── index.html          live map page
-│   └── assets/             grid/painted map sprites and marker icons
+│   └── index.html          live map page (no bundled art; reads game data.win)
 ├── game/
 │   └── WINMM.dll           built game-side backend payload (x86-64 PE)
 ├── preview/
@@ -114,12 +114,14 @@ Wire protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 `page/index.html` is the map page (plain HTML/CSS/JS, Chromium 109,
 touch-friendly for the 538×405 bottom panel and portrait boxes). It loads
 `/droiddeck/bridge.js` and renders the live explored map from the `map` mask
-using the real game map artwork:
+using the real game map artwork, extracted at runtime from the installed
+game's `data.win` through `/game/data.win` (`game-files:read`):
 
-- **Cell (grid)** mode uses `s_map_small.png` masked by the live mask and
-  starts at a lower zoom, showing more locations at once;
-- **Painted** mode uses the three `s_map_zoom*.webp` pages laid side by side,
-  clipped to the opened cells, and starts at a higher zoom;
+- **Cell (grid)** mode uses `s_map_small` from `data.win` masked by the live
+  mask and starts at a lower zoom (`0.9`), showing more locations at once;
+- **Painted** mode uses the three `s_map_zoom*` pages from `data.win` laid
+  side by side, clipped to the opened cells, and starts at a higher zoom
+  (`3.0`);
 - pinch zoom (touch only) and drag/touch pan work in both modes across the
   whole map; cell mode has a lower minimum zoom limit (`0.08`) than painted
   (`0.15`);
@@ -129,17 +131,24 @@ using the real game map artwork:
   `wd_map_style`) and center + follow the player in one button (panning the
   map resets follow). Buttons use inline SVG icons; there are no zoom buttons.
 
-Marker sprites and metadata live in `page/assets/markers/`. The page has no
-status badge and requests no permissions (`permissions: []`). No debug data is
-exposed. It consumes `hello` for the waiting overlay wording and accepts the
-`cols`/`len` fields of `map` messages.
+Marker sprites are extracted from the same `data.win` texture pages by sprite
+name, together with the player icon (`s_player_map_ic`) and ring
+(`s_marker_map_zoom2`); unknown sprite names fall back to a drawn dot. The
+page has no status badge, requests only `game-files:read` in `companion.json`,
+and exposes no debug data. It consumes `hello` for the waiting overlay wording
+and accepts the `cols`/`len` fields of `map` messages.
 
-Preview locally with synthetic sample data (no game or device needed):
+Preview locally with synthetic sample data:
 
 ```sh
-python3 tools/preview.py .
+python3 tools/preview.py . --game-dir "/path/to/Well Dweller"
 # open http://127.0.0.1:8765/
 ```
+
+`--game-dir` serves the game folder read-only at `/game/` so the page can
+extract the real artwork from `data.win`; the path is only read locally and
+is never packed. Without it the overlay reports that `data.win` is not
+readable because the package deliberately contains no game art.
 
 The preview bridge replays `preview/sample.txt` and logs page `send()` calls.
 The sample is synthetic (a small generated mask, fake room/positions/markers),
@@ -177,16 +186,25 @@ droiddeckctl companion push . --app 3699590
 A release zip should be attached to a tagged GitHub release and listed in
 `DroidDeck-Companions` following that repository's contribution rules.
 
-## Bundled map assets
+## Game artwork (runtime extraction)
 
-`page/assets/` contains the map artwork used by the page:
+No game assets or sprites are stored in this repository or packed into the
+`.ddcompanion` archive. `page/index.html` streams the installed `data.win`
+from `/game/data.win` (`game-files:read`), parses the GameMaker chunks
+`SPRT`, `TPAG`, `STRG` and `TXTR`, and crops these sprites from the game's
+texture pages in the WebView:
 
-- `s_map_small.png` — grid map sprite;
-- `s_map_zoom.webp`, `s_map_zoom2.webp`, `s_map_zoom3.webp` — painted map
-  pages (0.5× WebP);
-- `markers/` — marker sprite PNGs and `markers.json` metadata.
+- `s_map_small` — grid map sprite (2580×900);
+- `s_map_zoom`, `s_map_zoom2`, `s_map_zoom3` — painted map pages
+  (3440×3520, cropped at 0.5× for display);
+- `s_player_map_ic`, `s_marker_map_zoom2` — player icon and ring;
+- marker sprites matching
+  `^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon)$`.
 
-`preview/sample.txt` remains synthetic test data.
+The parser targets the bundled profile's GameMaker 2024.14 `data.win` layout;
+if the game updates its file layout, extraction fails visibly in the overlay
+instead of falling back to shipped art. `preview/sample.txt` remains
+synthetic test data.
 
 ## Known limitations
 
@@ -204,5 +222,6 @@ A release zip should be attached to a tagged GitHub release and listed in
   based on [DroidDeck-Companion-Template](https://github.com/Droid-Deck/DroidDeck-Companion-Template)
   (MIT, Copyright (c) 2026 Droid-Deck); its license is kept in
   [`tools/LICENSE`](tools/LICENSE).
-- Well Dweller and its assets belong to their respective authors; the map
-  sprites are included for the companion display.
+- Well Dweller and its assets belong to their respective authors; the
+  companion reads the map artwork from the installed game at runtime and
+  does not redistribute game assets.

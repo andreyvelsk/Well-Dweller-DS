@@ -6,7 +6,9 @@
 import argparse
 import http.server
 import json
+import mimetypes
 import pathlib
+import shutil
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -15,8 +17,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("package")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--game-dir", help="game install folder served read-only at /game/ (for data.win artwork)")
     args = parser.parse_args()
     root = pathlib.Path(args.package).resolve()
+    game_dir = pathlib.Path(args.game_dir).resolve() if args.game_dir else None
     manifest = json.loads((root / "companion.json").read_text(encoding="utf-8"))
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -39,6 +43,26 @@ def main():
                 self.send_header("Content-Type", "text/javascript")
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if self.path.startswith("/game/"):
+                if game_dir is None:
+                    self.send_error(404, "No --game-dir given")
+                    return
+                rel = self.path[len("/game/"):].split("?", 1)[0].split("#", 1)[0]
+                target = (game_dir / rel).resolve()
+                if not str(target).startswith(str(game_dir) + "/") or not target.is_file():
+                    self.send_error(404)
+                    return
+                ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(target.stat().st_size))
+                self.end_headers()
+                with target.open("rb") as f:
+                    try:
+                        shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
                 return
             if self.path.startswith("/page/"):
                 self.path = "/" + self.path[len("/page/"):]

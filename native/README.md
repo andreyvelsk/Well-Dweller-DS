@@ -314,12 +314,16 @@ The preview server serves the package and replays `preview/sample.txt` through a
 stand-in bridge:
 
 ```sh
-python3 tools/preview.py .
+python3 tools/preview.py . --game-dir "/path/to/Well Dweller"
 # open http://127.0.0.1:8765/
 ```
 
-The bundled page should show `Connected` and the synthetic map, player and
-markers from the sample.
+The preview server serves the package and replays `preview/sample.txt`
+through a stand-in bridge; `--game-dir` additionally exposes the game's
+`data.win` read-only at `/game/` so the page can extract the real artwork at
+runtime. Without it the page cannot draw the map because it ships no game
+assets. The page should show the synthetic map, player and markers from the
+sample over the artwork read from `data.win`.
 
 ### Device
 
