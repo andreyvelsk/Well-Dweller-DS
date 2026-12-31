@@ -30,6 +30,9 @@ profile, the waiting overlay shows a short hint to update the companion.
 
 ```
 .
+├── .github/
+│   └── workflows/
+│       └── release.yml     tag-triggered build + GitHub Release
 ├── companion.json          DroidDeck package manifest
 ├── page/
 │   ├── index.html          map page shell (markup + module bootstrap)
@@ -69,6 +72,7 @@ profile, the waiting overlay shows a short hint to update the companion.
 │   ├── preview.py          local preview server with stand-in bridge
 │   ├── preview-bridge.js   stand-in for /droiddeck/bridge.js
 │   ├── pack.py             builds dist/<id>-<version>.ddcompanion
+│   ├── release.sh          bumps version, commits, tags and pushes a release
 │   └── LICENSE             MIT license of the template tools (Droid-Deck)
 ├── LICENSE                 MIT license of this project
 └── README.md
@@ -206,8 +210,31 @@ droiddeckctl companion push . --app 3699590
 # fully restart Well Dweller afterwards
 ```
 
-A release zip should be attached to a tagged GitHub release and listed in
-`DroidDeck-Companions` following that repository's contribution rules.
+## Release
+
+Releases are created from the command line by pushing a version tag. The
+GitHub Actions workflow then rebuilds `game/WINMM.dll`, packs the archive and
+creates the GitHub Release with the `.ddcompanion` file attached.
+
+```sh
+tools/release.sh --fix     # 0.2.1 -> 0.2.2
+tools/release.sh --minor   # 0.2.1 -> 0.3.0
+tools/release.sh --major   # 0.2.1 -> 1.0.0
+tools/release.sh --minor --dry-run
+```
+
+Exactly one of `--fix`, `--minor`, `--major` is required, along with a clean
+`main` branch. The script bumps `version` in `companion.json`, commits with
+`chore(release): v<version>`, creates the annotated tag `v<version>` and pushes
+the commit and tag to `origin` (use `--remote <name>` for another remote). On
+that tag push, `.github/workflows/release.yml` verifies the tag matches
+`companion.json`, builds the backend on Ubuntu with `mingw-w64`, packs
+`dist/<id>-<version>.ddcompanion` and publishes the GitHub Release with
+generated notes and the archive attached. See `tools/release.sh --help` for
+all options.
+
+The published package can then be listed in `DroidDeck-Companions` following
+that repository's contribution rules.
 
 ## Game artwork (runtime extraction)
 

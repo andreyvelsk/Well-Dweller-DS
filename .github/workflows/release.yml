@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check tag matches companion.json
+        run: |
+          VERSION="$(python3 -c 'import json; print(json.load(open("companion.json", encoding="utf-8"))["version"])')"
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match companion.json version v${VERSION}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Building Well Dweller DS v${VERSION} from tag ${GITHUB_REF_NAME}"
+
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64
+
+      - name: Build WINMM.dll
+        run: sh native/build.sh
+
+      - name: Pack .ddcompanion
+        run: python3 tools/pack.py .
+
+      - name: Verify archive
+        run: |
+          ls -l dist/
+          python3 - <<'PY'
+          import pathlib
+          import zipfile
+
+          archives = sorted(pathlib.Path("dist").glob("*.ddcompanion"))
+          if len(archives) != 1:
+              raise SystemExit(f"expected one .ddcompanion archive in dist/, got: {archives}")
+          archive = archives[0]
+          with zipfile.ZipFile(archive) as zf:
+              names = set(zf.namelist())
+              required = ("companion.json", "page/index.html", "game/WINMM.dll")
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit(f"archive {archive} is missing: {', '.join(missing)}")
+              if zf.getinfo("game/WINMM.dll").file_size == 0:
+                  raise SystemExit(f"game/WINMM.dll is empty in {archive}")
+          print(f"archive ok: {archive}")
+          PY
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.ddcompanion \
+            --title "Well Dweller DS v${VERSION}" \
+            --generate-notes \
+            --latest
