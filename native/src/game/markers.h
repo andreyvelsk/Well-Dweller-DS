@@ -30,6 +30,7 @@ void wd_markers_pattern(uint8_t pat[4]);
 void wd_markers_magic_cb(uint64_t hit, const uint8_t *hitchunk, size_t before, void *ctx);
 int wd_markers_accept(const wd_markers_scan_ctx *mx);
 int wd_markers_discover(void);
+int wd_markers_refresh(void);
 int wd_markers_read(wd_marker_info *items, int max_items, int *out_count);
 int wd_markers_found(void);
 void wd_markers_mark_invalid(void);

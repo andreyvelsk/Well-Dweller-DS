@@ -704,7 +704,7 @@ typedef struct {
     uint32_t buckets;
 } MarkerTable;
 
-static MarkerTable make_marker_table(uint32_t size) {
+static MarkerTable make_marker_table_owned(uint32_t size, uint64_t owner) {
     MarkerTable mt;
     memset(&mt, 0, sizeof(mt));
     mt.size = size;
@@ -712,11 +712,17 @@ static MarkerTable make_marker_table(uint32_t size) {
     uint64_t block = test_mem_alloc(64 + size, 8);
     mt.magic_addr = block + 24;
     mt.data = mt.magic_addr + 40;
-    uint64_t owner = test_mem_alloc(8, 8);
+    if (!owner) owner = test_mem_alloc(32, 8);
     test_mem_write_u64(mt.magic_addr - 24, owner);
+    // Owner GC object points at its current dynamic-key hash table block.
+    test_mem_write_u64(owner + 0x10, mt.magic_addr);
     uint64_t magicq = ((uint64_t)0xdeadc0deULL << 32) | (uint64_t)size;
     test_mem_write_u64(mt.magic_addr, magicq);
     return mt;
+}
+
+static MarkerTable make_marker_table(uint32_t size) {
+    return make_marker_table_owned(size, 0);
 }
 
 static void marker_table_put(MarkerTable *mt, uint32_t bucket, uint64_t node) {
@@ -919,6 +925,43 @@ static void test_markers(void) {
     wd_markers_mark_invalid();
     CK_INT(wd_markers_found(), 0);
     CK_INT(wd_markers_read(items, 8, &count), 0);
+
+    // Adding/removing markers reallocates the dynamic-key table; the old
+    // block can stay readable with stale contents. The reader must follow
+    // the owner GC object to the new table.
+    test_mem_reset();
+    wd_markers_mark_invalid();
+    uint64_t shared_owner = test_mem_alloc(32, 8);
+    MarkerTable old_table = make_marker_table_owned(64, shared_owner);
+    MarkerBuilder mb_old;
+    uint64_t old_node = build_marker(&mb_old, "1,1", "R1", "s_star1", "s_star1",
+                                     1, 1, 1, 1, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&old_table, 0, old_node);
+    CK_INT(wd_markers_discover(), 1);
+    CK_INT(wd_markers_found(), 1);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 1);
+    ck_str("before rehash", items[0].key, "1,1");
+
+    // New table at a different address, same owner. The old table block and
+    // its magic header remain intact, so only following the owner finds it.
+    MarkerTable new_table = make_marker_table_owned(128, shared_owner);
+    MarkerBuilder mb_new;
+    uint64_t new_node = build_marker(&mb_new, "2,2", "R2", "s_star2", "s_star2",
+                                     2, 2, 2, 2, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&new_table, 0, old_node);
+    marker_table_put(&new_table, 1, new_node);
+    CK_INT(wd_markers_refresh(), 1);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 2);
+    ck_str("after rehash 0", items[0].key, "1,1");
+    ck_str("after rehash 1", items[1].key, "2,2");
+    // New table is cached; further reads keep using it.
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 2);
+
+    wd_markers_mark_invalid();
+    CK_INT(wd_markers_found(), 0);
 }
 
 /* ---------------------------------------------------------------- Backend */
@@ -1166,12 +1209,31 @@ static void test_messages_markers(void) {
     CK_INT(wd_msg_poll_markers(), 1);
     CK_INT(test_net_count(), sends);
 
+    // Marker added by the game: dynamic wrapper table is reallocated and the
+    // next poll must emit a full list containing the new marker.
+    uint64_t owner = 0;
+    memcpy(&owner, test_mem_at(mt.magic_addr - 24, 8), 8);
+    MarkerTable grown = make_marker_table_owned(128, owner);
+    MarkerBuilder mb2;
+    uint64_t node2 = build_marker(&mb2, "50,24", "AN_04", "s_star1",
+                                  "s_star1", 50, 24, 50, 24.5,
+                                  0, 1, 0, 0, 0, 0, NULL);
+    marker_table_put(&grown, 0, node);
+    marker_table_put(&grown, 1, node2);
+    CK_INT(wd_markers_refresh(), 1);
+    CK_INT(wd_msg_poll_markers(), 1);
+    CK_INT(test_net_count(), sends + 1);
+    ck_contains("markers rehash count", test_net_last(), "\"count\":2");
+    ck_contains("markers rehash new key", test_net_last(), "\"key\":\"50,24\"");
+    ck_contains("markers rehash rev", test_net_last(), "\"rev\":3");
+
     test_net_fail_next(1);
     wd_msg_mark_markers_unsent();
     CK_INT(wd_msg_poll_markers(), 0);
     wd_msg_on_connected();
     CK_INT(wd_msg_poll_markers(), 1);
-    ck_contains("markers resend after reconnect", test_net_last(), "\"rev\":2");
+    ck_contains("markers resend after reconnect", test_net_last(), "\"rev\":3");
+    ck_contains("markers resend after reconnect key", test_net_last(), "\"key\":\"50,24\"");
 
     wd_markers_mark_invalid();
     CK_INT(wd_msg_poll_markers(), -1);

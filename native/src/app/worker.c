@@ -65,6 +65,7 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
     uint64_t last_map_verify = 0;
     uint64_t last_ready_check = 0;
     uint64_t last_markers_try = 0;
+    uint64_t last_markers_refresh = 0;
     uint64_t last_snapshot_resend = 0;
     int map_verify_attempts = 0;
     int anchor_settled_at = 0;
@@ -320,6 +321,10 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
                     }
                 }
             } else {
+                if (now - last_markers_refresh >= 1000) {
+                    last_markers_refresh = now;
+                    wd_markers_refresh();
+                }
                 int mr = wd_msg_poll_markers();
                 if (mr == 0) {
                     wd_log_line("send markers failed; reconnecting");
@@ -329,6 +334,7 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
                     wd_log_line("markers table invalid; rediscovering");
                     wd_markers_mark_invalid();
                     last_markers_try = 0;
+                    last_markers_refresh = 0;
                 }
             }
         }
