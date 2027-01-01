@@ -8,6 +8,10 @@ This repository is the complete companion project: the game-side backend
 It builds the installable `.ddcompanion` archive and keeps the documentation
 needed to rebuild and extend both sides.
 
+![Well Dweller game on the top screen and the map companion on the bottom screen](screenshots/game_top_bottom.png)
+
+*Top screen: Well Dweller gameplay; bottom screen: the live map companion.*
+
 - **Package id:** `well-dweller-ds`
 - **Game:** Well Dweller, Steam AppID `3699590` (tested build: 1.0, v. 9.30.2026)
 - **Link:** `tcp://127.0.0.1:27341`, lines framing, token required
