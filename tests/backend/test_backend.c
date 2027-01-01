@@ -2,7 +2,11 @@
 #include "support/stubs.h"
 #include "protocol/json.h"
 #include "protocol/messages.h"
+#include "protocol/commands.h"
+#include "platform/linebuf.h"
+#include "platform/mem.h"
 #include "app/backend.h"
+#include "game/fast_travel.h"
 #include "game/globals.h"
 #include "game/map.h"
 #include "game/markers.h"
@@ -851,6 +855,7 @@ static void mb_start(MarkerBuilder *mb) {
     mb->gc = test_mem_alloc(32, 8);
     mb->table = test_mem_alloc(0x200, 16);
     test_mem_write_u64(mb->obj + 8, mb->gc);
+    test_mem_write_u32(mb->gc + 8, 31); /* mask: 32 entries = 0x200 bytes */
     test_mem_write_u64(mb->gc + 0x10, mb->table);
     mb->idx = 0;
 }
@@ -1198,6 +1203,417 @@ static void test_markers_rehash_and_restart(void) {
     CK_INT(wd_markers_found(), 0);
 }
 
+static void test_markers_mask_bounds(void) {
+    test_mem_reset();
+    wd_markers_set_anchor(0);
+    wd_markers_mark_invalid();
+    marker_registry_init();
+
+    MarkerTable mt = make_marker_table_slot(64, 3);
+    MarkerBuilder mb;
+    uint64_t node = build_marker(&mb, "49,23", "AN_04", "s_marker_map_save",
+                                 "s_marker_map_save", 49, 23, 49, 22.5,
+                                 1, 1, 0, 0, 1, 0, NULL);
+    const wd_profile *p = test_profile();
+    uint64_t room_field_rv = 0;
+    for (int i = 0; i < mb.idx; i++) {
+        uint32_t lo = 0;
+        memcpy(&lo, test_mem_at(mb.table + (uint64_t)i * 16 + 8, 4), 4);
+        if (lo == p->fid_room) {
+            memcpy(&room_field_rv, test_mem_at(mb.table + (uint64_t)i * 16, 8), 8);
+        }
+    }
+    CK(room_field_rv != 0);
+
+    // Shrink the live mask to exactly the fields written, then place a decoy
+    // room field immediately past it. The parser must not read that slot.
+    test_mem_write_u32(mb.gc + 8, (uint32_t)(mb.idx - 1));
+    uint64_t decoy_rv = test_mem_alloc(16, 8);
+    make_rv_string_at(decoy_rv, "ZZ_ZZ");
+    uint64_t entry = mb.table + (uint64_t)mb.idx * 16;
+    test_mem_write_u64(entry, decoy_rv);
+    test_mem_write_u32(entry + 8, p->fid_room);
+    test_mem_write_u32(entry + 12, p->fid_room + 1);
+
+    marker_table_put(&mt, 0, node);
+    marker_set_live_handle(g_marker_anchor, 3);
+    CK_INT(wd_markers_discover(), 1);
+    wd_marker_info items[4];
+    int count = 0;
+    CK_INT(wd_markers_read(items, 4, &count), 1);
+    CK_INT(count, 1);
+    ck_str("mask bounds room", items[0].room, "AN_04");
+    CK(items[0].room_rv == room_field_rv);
+    wd_markers_mark_invalid();
+}
+
+/* --------------------------------------------------------------- Travel */
+
+typedef struct {
+    uint64_t inst;
+    uint64_t gc;
+    uint64_t entries;
+    uint64_t tel_rv;
+    uint64_t load_rv;
+} TravelGC;
+
+typedef struct {
+    TravelGC gc;
+    uint64_t src_room_rv;
+    uint64_t src_room_desc;
+    uint64_t vtable;
+    uint32_t tel_id;
+    uint32_t load_id;
+} TravelScene;
+
+static void make_game_control(TravelGC *out, uint32_t tel_id, uint32_t load_id,
+                              uint64_t vtable) {
+    memset(out, 0, sizeof(*out));
+    out->inst = test_mem_alloc(0x200, 8);
+    test_mem_write_u64(out->inst, vtable);
+    out->gc = test_mem_alloc(0x20, 8);
+    out->entries = test_mem_alloc(16 * 16, 8);
+    test_mem_write_u64(out->inst + 8, out->gc);
+    test_mem_write_u32(out->gc + 8, 15); /* 16 entries */
+    test_mem_write_u64(out->gc + 0x10, out->entries);
+    out->tel_rv = test_mem_alloc(16, 8);
+    out->load_rv = test_mem_alloc(16, 8);
+    // Old tel_room is a handle kind; old load_text is a bool.
+    test_mem_write_u64(out->tel_rv, 0x0200000200000001ULL);
+    test_mem_write_u32(out->tel_rv + 8, 0);
+    test_mem_write_u32(out->tel_rv + 12, 15);
+    test_mem_write_u64(out->load_rv, 0);
+    test_mem_write_u32(out->load_rv + 8, 0);
+    test_mem_write_u32(out->load_rv + 12, 13);
+
+    uint64_t e0 = out->entries;
+    test_mem_write_u64(e0, out->tel_rv);
+    test_mem_write_u32(e0 + 8, tel_id);
+    test_mem_write_u32(e0 + 12, tel_id + 1);
+    uint64_t e1 = out->entries + 16;
+    test_mem_write_u64(e1, out->load_rv);
+    test_mem_write_u32(e1 + 8, load_id);
+    test_mem_write_u32(e1 + 12, load_id + 1);
+}
+
+static void travel_setup_scene(TravelScene *ts, int with_instance) {
+    memset(ts, 0, sizeof(*ts));
+    test_mem_reset();
+    wd_markers_set_anchor(0);
+    wd_markers_mark_invalid();
+    wd_fast_travel_reset();
+    test_profile_set_player(0, 0);
+    marker_registry_init();
+
+    MarkerTable mt = make_marker_table_slot(128, 3);
+    MarkerBuilder mb1, mb2, mb3;
+    uint64_t node1 = build_marker(&mb1, "49,23", "AN_04", "s_marker_map_save",
+                                  "s_marker_map_save", 49, 23, 49, 22.5,
+                                  1, 1, 0, 0, 1, 2, NULL);
+    uint64_t node2 = build_marker(&mb2, "80,27", "AD_05", "s_marker_map_save",
+                                  "s_marker_map_save", 80, 27, 80, 26.5,
+                                  0, 1, 0, 0, 1, 7, NULL);
+    uint64_t node3 = build_marker(&mb3, "1,1", "AN_04", "s_star1", "s_star1",
+                                  1, 1, 1, 1, 0, 0, 0, 0, 0, 0, NULL);
+    marker_table_put(&mt, 0, node1);
+    marker_table_put(&mt, 1, node2);
+    marker_table_put(&mt, 2, node3);
+    marker_set_live_handle(g_marker_anchor, 3);
+    CK_INT(wd_markers_discover(), 1);
+
+    wd_marker_info items[8];
+    int count = 0;
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    for (int i = 0; i < count; i++) {
+        if (strcmp(items[i].key, "49,23") == 0) {
+            ts->src_room_rv = items[i].room_rv;
+            break;
+        }
+    }
+    CK(ts->src_room_rv != 0);
+    CK_INT(wd_rpm(ts->src_room_rv, &ts->src_room_desc, 8), 1);
+
+    ts->tel_id = 0x19839;
+    ts->load_id = 0x1983b;
+    ts->vtable = TEST_MEM_BASE + 0x20000ULL;
+    uint64_t tel_slot = test_mem_alloc(8, 8);
+    uint64_t load_slot = test_mem_alloc(8, 8);
+    test_mem_write_u32(tel_slot, ts->tel_id);
+    test_mem_write_u32(load_slot, ts->load_id);
+    wd_profile *p = test_profile_mut();
+    p->ft_cinstance_vtable_rva = 0x20000ULL;
+    p->ft_tel_room_var_rva = tel_slot - TEST_MEM_BASE;
+    p->ft_load_text_var_rva = load_slot - TEST_MEM_BASE;
+    p->ft_scan_limit = TEST_MEM_BASE + TEST_MEM_SIZE;
+
+    if (with_instance) {
+        make_game_control(&ts->gc, ts->tel_id, ts->load_id, ts->vtable);
+    }
+}
+
+static int32_t read_i32(uint64_t addr) {
+    int32_t v = 0;
+    wd_rpm(addr, &v, 4);
+    return v;
+}
+
+static void test_travel_errors(void) {
+    TravelScene ts;
+    travel_setup_scene(&ts, 1);
+    test_net_reset();
+
+    // Missing room, wrong type, malformed and not-ready commands.
+    wd_cmd_dispatch("{\"type\":\"travel\",\"key\":\"49,23\"}", 1);
+    ck_str("travel missing room", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"\",\"error\":\"missing_room\"}\n");
+
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\"}", 0);
+    ck_str("travel not ready", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"AN_04\",\"error\":\"not_ready\"}\n");
+
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"ping\"}", 1);
+    ck_str("travel unknown command", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"\",\"error\":\"unknown_command\"}\n");
+
+    test_net_reset();
+    wd_cmd_dispatch("not json", 1);
+    CK_INT(test_net_count(), 0);
+
+    // Valid command but unknown room / key / non-tent marker.
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"ZZ_99\"}", 1);
+    ck_str("travel unknown room", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"ZZ_99\",\"error\":\"unknown_tent\"}\n");
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\",\"key\":\"99,99\"}", 1);
+    ck_contains("travel wrong key", test_net_last(), "\"error\":\"unknown_tent\"");
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\",\"key\":\"1,1\"}", 1);
+    ck_contains("travel non-tent marker", test_net_last(), "\"error\":\"unknown_tent\"");
+
+    // Nothing was written or retained on failures.
+    uint8_t old_tel[16];
+    wd_rpm(ts.gc.tel_rv, old_tel, 16);
+    CK_INT(old_tel[0], 1);
+    CK_INT(old_tel[12], 15);
+    CK_INT(read_i32(ts.gc.inst + 0x134), 0);
+    uint32_t rc = 0;
+    wd_rpm(ts.src_room_desc + 8, &rc, 4);
+    CK_INT(rc, 1);
+
+    // Markers unavailable.
+    wd_markers_mark_invalid();
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\"}", 1);
+    ck_str("travel no markers", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"AN_04\",\"error\":\"markers_unavailable\"}\n");
+
+    // Profile without fast travel.
+    travel_setup_scene(&ts, 1);
+    wd_profile *p = test_profile_mut();
+    p->fast_travel_enabled = 0;
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\"}", 1);
+    ck_str("travel disabled", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"AN_04\",\"error\":\"travel_disabled\"}\n");
+    p->fast_travel_enabled = 1;
+
+    // No o_Game_Control instance matching the vtable.
+    travel_setup_scene(&ts, 0);
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\"}", 1);
+    ck_str("travel no instance", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"AN_04\",\"error\":\"game_control_unavailable\"}\n");
+    uint32_t rc2 = 0;
+    wd_rpm(ts.src_room_desc + 8, &rc2, 4);
+    CK_INT(rc2, 1);
+
+    // Write failure: tel_room RValue address is a valid-looking but unmapped pointer.
+    travel_setup_scene(&ts, 1);
+    uint64_t bad_tel = 0x20000000ULL;
+    test_mem_write_u64(ts.gc.entries, bad_tel);
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AN_04\"}", 1);
+    ck_str("travel write failed", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"AN_04\",\"error\":\"write_failed\"}\n");
+    CK_INT(read_i32(ts.gc.inst + 0x134), 0);
+}
+
+static void test_travel_success_and_rescan(void) {
+    TravelScene ts;
+    travel_setup_scene(&ts, 1);
+    uint32_t rc0 = 0;
+    wd_rpm(ts.src_room_desc + 8, &rc0, 4);
+    CK_INT(rc0, 1);
+
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"key\":\"49,23\",\"room\":\"AN_04\"}", 1);
+    ck_str("travel ok message", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":true,\"room\":\"AN_04\"}\n");
+    CK_INT(test_net_count(), 1);
+
+    uint8_t src[16], tel[16];
+    wd_rpm(ts.src_room_rv, src, 16);
+    wd_rpm(ts.gc.tel_rv, tel, 16);
+    CK(memcmp(src, tel, 16) == 0);
+    uint64_t desc_payload = 0;
+    uint32_t kind = 0;
+    memcpy(&desc_payload, tel, 8);
+    memcpy(&kind, tel + 12, 4);
+    CK(desc_payload == ts.src_room_desc);
+    CK_INT(kind, 1);
+
+    uint32_t rc1 = 0;
+    wd_rpm(ts.src_room_desc + 8, &rc1, 4);
+    CK_INT(rc1, 2);
+
+    double lt = 0;
+    CK_INT(wd_rv_real_at(ts.gc.load_rv, &lt), 1);
+    ck_double(lt, 1.0);
+    CK_INT(read_i32(ts.gc.inst + 0x130), 0);
+    CK_INT(read_i32(ts.gc.inst + 0x134), 2);
+    ck_contains("travel log", test_last_log(), "AN_04");
+    CK(strstr(test_last_log(), "token") == NULL);
+
+    // Key is optional; a second tent resolves by room alone.
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"room\":\"AD_05\"}", 1);
+    ck_str("travel second room", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":true,\"room\":\"AD_05\"}\n");
+
+    // Cached instance stops matching (vtable overwritten): scan finds the new one.
+    test_mem_write_u64(ts.gc.inst, 0);
+    test_mem_write_u32(ts.gc.inst + 0x134, 0);
+    uint64_t old_tel_rv = ts.gc.tel_rv;
+    uint8_t old_tel[16];
+    wd_rpm(old_tel_rv, old_tel, 16);
+    TravelGC gc2;
+    make_game_control(&gc2, ts.tel_id, ts.load_id, ts.vtable);
+    test_net_reset();
+    wd_cmd_dispatch("{\"type\":\"travel\",\"key\":\"49,23\",\"room\":\"AN_04\"}", 1);
+    ck_str("travel rescan message", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":true,\"room\":\"AN_04\"}\n");
+    CK_INT(read_i32(gc2.inst + 0x134), 2);
+    CK_INT(read_i32(ts.gc.inst + 0x134), 0);
+    uint8_t now_old[16];
+    wd_rpm(old_tel_rv, now_old, 16);
+    CK(memcmp(old_tel, now_old, 16) == 0);
+    uint8_t new_tel[16];
+    wd_rpm(gc2.tel_rv, new_tel, 16);
+    CK(memcmp(src, new_tel, 16) == 0);
+}
+
+/* --------------------------------------------------------------- Linebuf */
+
+static void test_linebuf(void) {
+    wd_linebuf lb;
+    wd_linebuf_init(&lb);
+    char out[32];
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 0);
+
+    wd_linebuf_push(&lb, "one\ntwo\r\n", sizeof("one\ntwo\r\n") - 1);
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf 1", out, "one");
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf 2 crlf", out, "two");
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 0);
+
+    // Line split across two pushes.
+    wd_linebuf_push(&lb, "{\"type\":", sizeof("{\"type\":") - 1);
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 0);
+    wd_linebuf_push(&lb, "\"travel\"}\n", sizeof("\"travel\"}\n") - 1);
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf split", out, "{\"type\":\"travel\"}");
+
+    // Empty line between two lines.
+    wd_linebuf_push(&lb, "a\n\nb\n", sizeof("a\n\nb\n") - 1);
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf a", out, "a");
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf empty", out, "");
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf b", out, "b");
+
+    // A line longer than the caller's buffer returns -1 and is consumed.
+    wd_linebuf_push(&lb, "0123456789\nok\n", 14);
+    CK_INT(wd_linebuf_take(&lb, out, 6), -1);
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf after long", out, "ok");
+
+    // Overlong stream line is discarded and framing recovers at next newline.
+    char big[6000];
+    memset(big, 'x', sizeof(big));
+    wd_linebuf_push(&lb, big, sizeof(big));
+    wd_linebuf_push(&lb, "\nnext\n", sizeof("\nnext\n") - 1);
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 1);
+    ck_str("linebuf recover", out, "next");
+    CK_INT(wd_linebuf_take(&lb, out, sizeof(out)), 0);
+}
+
+/* ---------------------------------------------------------- Command parse */
+
+static void test_command_parse_json(void) {
+    char out[64];
+    CK_INT(wd_json_top_string("{\"type\":\"travel\",\"key\":\"49,23\",\"room\":\"AN_04\"}",
+                              "room", out, sizeof(out)), 1);
+    ck_str("json room", out, "AN_04");
+    CK_INT(wd_json_top_string("{\"type\":\"travel\"}", "room", out, sizeof(out)), 0);
+    CK_INT(wd_json_top_string("{\"room\":123}", "room", out, sizeof(out)), 0);
+    CK_INT(wd_json_top_string("{\"room\":", "room", out, sizeof(out)), -1);
+    CK_INT(wd_json_top_string("{\"room\":\"a\"} x", "room", out, sizeof(out)), -1);
+    CK_INT(wd_json_top_string("[]", "room", out, sizeof(out)), -1);
+    CK_INT(wd_json_top_string("{\"room\":\"0123456789012345678901234567890123456789012345678901234567890123456789\"}",
+                              "room", out, sizeof(out)), -1);
+
+    // Escapes and non-string values elsewhere in the object.
+    CK_INT(wd_json_top_string(
+        "{\"n\":12.5e-2,\"flag\":true,\"nested\":{\"room\":\"NO\"},\"arr\":[1,\"x\"],"
+        "\"room\":\"A\\\"B\\\\C\\nD\\u0045\"}", "room", out, sizeof(out)), 1);
+    ck_str("json escapes", out, "A\"B\\C\nDE");
+
+    char esc[64];
+    CK_INT(wd_json_escape(esc, sizeof(esc), "a\"b\\c\n"), 1);
+    ck_str("json escape", esc, "a\\\"b\\\\c\\n");
+    CK_INT(wd_json_escape(esc, 4, "abcd"), 0);
+
+    wd_cmd cmd;
+    CK_INT(wd_cmd_parse("{\"type\":\"travel\",\"key\":\"49,23\",\"room\":\"AN_04\"}", &cmd), 1);
+    CK_INT(cmd.has_type, 1);
+    ck_str("cmd type", cmd.type, "travel");
+    CK_INT(cmd.has_room, 1);
+    ck_str("cmd room", cmd.room, "AN_04");
+    CK_INT(cmd.has_key, 1);
+    ck_str("cmd key", cmd.key, "49,23");
+
+    CK_INT(wd_cmd_parse("{\"type\":\"travel\",\"room\":\"AN_04\"}", &cmd), 1);
+    CK_INT(cmd.has_key, 0);
+    CK_INT(wd_cmd_parse("{}", &cmd), 1);
+    CK_INT(cmd.has_type, 0);
+    CK_INT(wd_cmd_parse("{\"type\":\"travel\"", &cmd), 0);
+    CK_INT(wd_cmd_parse("not json", &cmd), 0);
+    CK_INT(wd_cmd_parse("{\"type\":\"travel\",\"room\":\"012345678901234567890123456789012345678901234567890123456789012345678901234567890\"}", &cmd), 0);
+}
+
+/* --------------------------------------------------------------- Linebuf */
+
+static void test_travel_result_message(void) {
+    test_net_reset();
+    CK_INT(wd_msg_send_travel_result(1, "AN_04", NULL), 1);
+    ck_str("travel result ok", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":true,\"room\":\"AN_04\"}\n");
+    test_net_reset();
+    CK_INT(wd_msg_send_travel_result(0, "AN_04", "unknown_tent"), 1);
+    ck_str("travel result fail", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"AN_04\",\"error\":\"unknown_tent\"}\n");
+    test_net_reset();
+    CK_INT(wd_msg_send_travel_result(0, "bad\"room", "unknown_tent"), 1);
+    ck_str("travel result escape", test_net_last(),
+           "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"bad\\\"room\",\"error\":\"unknown_tent\"}\n");
+    test_net_reset();
+    test_net_fail_next(1);
+    CK_INT(wd_msg_send_travel_result(1, "AN_04", NULL), 0);
+}
+
 /* ---------------------------------------------------------------- Backend */
 
 static void test_backend_status(void) {
@@ -1360,7 +1776,7 @@ static void test_messages_hello(void) {
     ck_contains("hello size", line, "\"exe_size\":12345");
     ck_contains("hello status", line, "\"status\":\"waiting_for_game\"");
     ck_contains("hello caps", line,
-                "\"capabilities\":{\"state\":false,\"map\":false,\"markers\":false}");
+                "\"capabilities\":{\"state\":false,\"map\":false,\"markers\":false,\"commands\":true}");
     CK(test_net_len() > 0 && line[test_net_len() - 1] == '\n');
 
     int sends = test_net_count();
@@ -1372,7 +1788,7 @@ static void test_messages_hello(void) {
     CK_INT(test_net_count(), sends + 1);
     ck_contains("hello loading", test_net_last(), "\"status\":\"loading_save\"");
     ck_contains("hello cap state", test_net_last(),
-                "\"capabilities\":{\"state\":true,\"map\":false,\"markers\":false}");
+                "\"capabilities\":{\"state\":true,\"map\":false,\"markers\":false,\"commands\":true}");
 
     sends = test_net_count();
     CK_INT(wd_msg_maybe_hello(&b), 1);
@@ -1500,6 +1916,12 @@ int main(void) {
         {"markers decode/read/discover", test_markers},
         {"markers bucket chains and static strings", test_markers_collisions_and_static_strings},
         {"markers rehash and restart", test_markers_rehash_and_restart},
+        {"markers mask bounds and room rv", test_markers_mask_bounds},
+        {"travel errors", test_travel_errors},
+        {"travel success and rescan", test_travel_success_and_rescan},
+        {"linebuf reassembly", test_linebuf},
+        {"command parse and json", test_command_parse_json},
+        {"travel result message", test_travel_result_message},
         {"backend status", test_backend_status},
         {"messages state full", test_messages_state_full},
         {"messages map", test_messages_map},

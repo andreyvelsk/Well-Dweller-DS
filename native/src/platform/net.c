@@ -1,7 +1,9 @@
 #include "common.h"
 #include "platform/net.h"
+#include "platform/linebuf.h"
 
 static SOCKET g_sock = INVALID_SOCKET;
+static wd_linebuf g_rx;
 
 int wd_net_startup(void) {
     WSADATA wsa;
@@ -28,6 +30,7 @@ int wd_net_connect(uint16_t port) {
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
     DWORD tmo = 1000;
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tmo, sizeof(tmo));
+    wd_linebuf_init(&g_rx);
     g_sock = s;
     return 1;
 }
@@ -57,9 +60,13 @@ int wd_net_alive(void) {
         char buf[1024];
         int n = recv(g_sock, buf, sizeof(buf), 0);
         if (n <= 0) return 0;
-        /* Commands from the page are ignored for now. */
+        wd_linebuf_push(&g_rx, buf, (size_t)n);
     }
     return 1;
+}
+
+int wd_net_take_line(char *out, size_t cap) {
+    return wd_linebuf_take(&g_rx, out, cap);
 }
 
 void wd_net_close(void) {
@@ -67,4 +74,5 @@ void wd_net_close(void) {
         closesocket(g_sock);
         g_sock = INVALID_SOCKET;
     }
+    wd_linebuf_init(&g_rx);
 }

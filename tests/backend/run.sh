@@ -10,8 +10,11 @@ mkdir -p "$OUT"
   -o "$OUT/test_backend" \
   tests/backend/test_backend.c \
   tests/backend/support/stubs.c \
+  native/src/platform/linebuf.c \
+  native/src/protocol/commands.c \
   native/src/protocol/json.c \
   native/src/protocol/messages.c \
+  native/src/game/fast_travel.c \
   native/src/game/rvalue.c \
   native/src/game/player.c \
   native/src/game/globals.c \

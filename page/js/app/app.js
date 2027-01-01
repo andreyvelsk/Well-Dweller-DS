@@ -1,10 +1,12 @@
 import {
   DEFAULT_ZOOM,
   GRID,
+  MARKER_SCALE,
   MAX_ZOOM,
   MIN_ZOOM,
   PAINTED,
   STYLE,
+  TRAVEL_SPRITE,
 } from "../config.js";
 import { clamp } from "../core/math.js";
 import { Camera } from "../domain/camera.js";
@@ -13,7 +15,12 @@ import {
   validateMapMessage,
 } from "../domain/map-model.js";
 import { getPlayerWorld } from "../domain/player.js";
-import { extractMarkerItems } from "../domain/markers.js";
+import { extractMarkerItems, markerSpriteName } from "../domain/markers.js";
+import {
+  formatTravelCommand,
+  hitTestTravelMarker,
+  travelErrorMessage,
+} from "../domain/travel.js";
 import {
   loadStylePreference,
   normalizeStyle,
@@ -27,6 +34,8 @@ import { MapGestures } from "../input/map-gestures.js";
 import { EmptyOverlay } from "../ui/empty-overlay.js";
 import { MapToolbar } from "../ui/toolbar.js";
 import { PlayerMarkerOverlay } from "../ui/player-marker.js";
+import { Toast } from "../ui/toast.js";
+import { TravelIndicator } from "../ui/travel-indicator.js";
 import { snapOverlay } from "../ui/snap-overlay.js";
 
 // Composition root and controller: owns app state, wires the protocol
@@ -45,6 +54,8 @@ export class App {
       byId("empty"), byId("emptyTitle"), byId("emptySub")
     );
     this.playerMarker = new PlayerMarkerOverlay(byId("playerMarker"));
+    this.travelIndicator = new TravelIndicator(byId("travelIndicator"));
+    this.toast = new Toast(byId("toast"));
     this.toolbar = new MapToolbar({
       styleBtn: byId("styleBtn"),
       followBtn: byId("followBtn"),
@@ -61,6 +72,11 @@ export class App {
       clampCamera: () => this.clampCamera(),
       disableFollow: () => this.disableFollow(),
       requestRender: () => this.requestRender(),
+      hitTravel: (p) => this.hitTravel(p),
+      onTravelHoldStart: (hit) => this.handleTravelHoldStart(hit),
+      onTravelHoldCancel: () => this.travelIndicator.cancel(),
+      onTravelHoldComplete: (hit) => this.handleTravelHoldComplete(hit),
+      onTravelHoldRelease: () => this.travelIndicator.cancel(),
     });
 
     this.mapMask = null;
@@ -105,6 +121,9 @@ export class App {
       this.assetsError = null;
       this.gridLayer.setSprite(artwork.gridSprite);
       this.playerMarker.setArtwork(artwork.playerIcon, artwork.playerRing);
+      this.travelIndicator.setSprite(
+        artwork.markerImages && artwork.markerImages[TRAVEL_SPRITE]
+      );
       this.requestRender();
       this.updateEmpty();
     }).catch((err) => {
@@ -262,6 +281,7 @@ export class App {
   setStyle(next) {
     const style = normalizeStyle(next);
     if (style === this.style) return;
+    this.gestures.cancelTravelHold();
     this.style = style;
     saveStylePreference(style);
     // Preserve the canonical viewport focus. Until the user manually pans
@@ -296,6 +316,84 @@ export class App {
     return false;
   }
 
+  hitTravel(p) {
+    if (!p) return null;
+    return hitTestTravelMarker({
+      markers: this.markerItems,
+      markerMeta: this.artwork && this.artwork.markerMeta,
+      style: this.style,
+      camera: this.camera,
+      viewW: this.renderer.viewW,
+      viewH: this.renderer.viewH,
+      zoom: this.camera.zoom,
+      x: p.x,
+      y: p.y,
+    });
+  }
+
+  canSendTravel() {
+    if (typeof window === "undefined" || !window.droiddeck) return false;
+    if (typeof window.droiddeck.send !== "function") return false;
+    const info = window.droiddeck.info;
+    if (info && info.commands === false) return false;
+    const caps = this.backendInfo && this.backendInfo.capabilities;
+    if (caps && caps.commands === false) return false;
+    return true;
+  }
+
+  travelIndicatorMetrics(marker) {
+    const name = markerSpriteName(marker, this.style);
+    const meta = name && this.artwork && this.artwork.markerMeta &&
+      this.artwork.markerMeta[name];
+    if (!meta || !(meta.w > 0) || !(meta.h > 0)) return {};
+    const k = MARKER_SCALE * this.camera.zoom;
+    const ox = typeof meta.ox === "number" ? meta.ox : meta.w / 2;
+    const oy = typeof meta.oy === "number" ? meta.oy : meta.h / 2;
+    return {
+      width: meta.w * k,
+      height: meta.h * k,
+      originX: ox / meta.w,
+      originY: oy / meta.h,
+    };
+  }
+
+  handleTravelHoldStart(hit) {
+    if (this.camera.follow) this.disableFollow();
+    this.travelIndicator.start(hit.anchor, this.travelIndicatorMetrics(hit.marker));
+  }
+
+  handleTravelHoldComplete(hit) {
+    const command = formatTravelCommand(hit.marker);
+    if (!command || !this.canSendTravel()) {
+      this.travelIndicator.cancel();
+      this.toast.show("Fast travel unavailable.");
+      return;
+    }
+    let sent;
+    try {
+      sent = window.droiddeck.send(command);
+    } catch (_) {
+      sent = false;
+    }
+    if (sent === false) {
+      this.travelIndicator.cancel();
+      this.toast.show("Fast travel unavailable.");
+      return;
+    }
+    this.travelIndicator.complete();
+    if (typeof window.droiddeck.haptic === "function") {
+      try {
+        window.droiddeck.haptic(15);
+      } catch (_) {}
+    }
+  }
+
+  handleTravelResult(msg) {
+    this.travelIndicator.cancel();
+    if (msg.ok === true) return;
+    this.toast.show(travelErrorMessage(msg.error));
+  }
+
   handleLine(line) {
     const obj = parseProtocolLine(line);
     if (!obj) return;
@@ -303,6 +401,7 @@ export class App {
     else if (obj.type === "state") this.handleState(obj);
     else if (obj.type === "map") this.handleMap(obj.map);
     else if (obj.type === "markers") this.handleMarkers(obj);
+    else if (obj.type === "travel_result") this.handleTravelResult(obj);
   }
 
   handleHello(info) {

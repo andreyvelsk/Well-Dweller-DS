@@ -75,5 +75,19 @@
       "animate_small": "0x18abb",
       "image_index": "0x18af3"
     }
+  },
+  "fast_travel": {
+    "enabled": true,
+    "cinstance_vtable_rva": "0x3914410",
+    "tel_room_var_rva": "0x4265780",
+    "load_text_var_rva": "0x4264f50",
+    "alarm_offset": "0x130",
+    "alarm_index": 1,
+    "alarm_value": 2,
+    "scan_limit": "0x60000000",
+    "hash_ptr_offset": 8,
+    "hash_mask_offset": 8,
+    "hash_entries_offset": 16,
+    "hash_max_entries": 4096
   }
 }

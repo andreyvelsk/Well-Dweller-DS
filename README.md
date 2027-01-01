@@ -18,8 +18,11 @@ needed to rebuild and extend both sides.
 ## What the companion shows
 
 The live explored map of Well Dweller in two modes (Cell/grid and Painted),
-with the player's position and live in-game map markers.
-Both modes support pinch zoom and free panning of the whole map. A control
+with the player's position and live in-game map markers. Holding a save-tent
+marker (the purple tent icon) for ~3 seconds triggers fast travel to that
+tent, with a small progress ring around the marker and a brief error toast if
+the game rejects it. Both modes support pinch zoom and free panning of the
+whole map. A control
 toolbar provides map-mode switching and a single center/follow-player button
 (panning the map resets follow). Player and followed-map movement are smoothed;
 the page keeps a clean UI with no status indicator, debug overlays, counters or
@@ -42,11 +45,11 @@ profile, the waiting overlay shows a short hint to update the companion.
 │       ├── config.js       geometry, zoom limits, sprite specs
 │       ├── core/           math, binary readers, streaming file cursor
 │       ├── protocol/       bridge line parser
-│       ├── domain/         camera, map mask, player position, markers, style preference
+│       ├── domain/         camera, map mask, player position, markers, travel, style preference
 │       ├── assets/         runtime data.win parser and sprite extraction
 │       ├── render/         canvas layers: grid, painted, markers, renderer
-│       ├── input/          pointer pan/pinch gestures
-│       ├── ui/             toolbar, waiting overlay, player marker
+│       ├── input/          pointer pan/pinch gestures, hold-to-travel
+│       ├── ui/             toolbar, waiting overlay, player marker, travel ring, toast
 │       └── app/            App controller: state, protocol dispatch, follow animation
 ├── game/                   build output directory (git-ignored)
 │   └── WINMM.dll           built game-side backend payload (x86-64 PE)
@@ -111,6 +114,10 @@ and the layered modules under `native/src/`:
   marker discovery is enabled in the bundled profile and walks each bucket's
   collision chain, decoding static/const marker strings whose length field
   carries the `0x80000000` flag;
+- accepts line-buffered page commands (package permission `commands`); the
+  `travel` command validates a live save-tent marker and triggers the game's
+  own fast-travel path on `o_Game_Control`, replying with a `travel_result`
+  line;
 - connects to DroidDeck's listening link on `127.0.0.1:27341`, sends the token
   as the first line, then a `hello` capability snapshot and live `state`,
   `map` and `markers` JSON lines (re-sending cached map/markers on reconnect);
@@ -164,9 +171,13 @@ from the installed game's `data.win` through `/game/data.win`
 Marker sprites are extracted from the same `data.win` texture pages by sprite
 name, together with the player icon (`s_player_map_ic`) and ring
 (`s_marker_map_zoom2`); unknown sprite names fall back to a drawn dot. The
-page has no status badge, requests only `game-files:read` in `companion.json`,
-and exposes no debug data. It consumes `hello` for the waiting overlay wording
-and accepts the `cols`/`len` fields of `map` messages.
+page has no status badge and exposes no debug data. The package requests
+`game-files:read` (runtime artwork extraction) and `commands` (fast-travel
+command channel) in `companion.json`; holding a save-tent marker
+(`s_marker_map_save`) for 3 seconds sends `{"type":"travel","key":...,"room":...}`
+with `window.droiddeck.send` and shows a short toast on `travel_result` errors
+(or when the command channel is unavailable). It consumes `hello` for the
+waiting overlay wording and accepts the `cols`/`len` fields of `map` messages.
 
 Preview locally with synthetic sample data:
 
@@ -288,7 +299,11 @@ synthetic test data.
   the bundled profile). It does not scan for `0xdeadc0de` blocks. If a future
   build changes the DS handle layout or global offset, update the profile
   (`handle_offset`, `ds_maps_ptr_rva`) or parsing code.
-- The backend ignores incoming commands; no `commands` permission is used.
+- Page commands are supported on the backend: `travel` fast-travels to a live
+  save-tent marker (`s_marker_map_save`) via the game's `o_Game_Control`
+  alarm path and replies with `travel_result`. The page triggers it by
+  holding a save-tent marker for ~3 seconds; see
+  [`docs/FRONTEND.md`](docs/FRONTEND.md) and [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Credits and license
 

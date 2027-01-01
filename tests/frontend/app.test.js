@@ -7,6 +7,7 @@ import {
   makeCanvasElement,
   makeClassList,
   makeElement,
+  makePointerEvent,
 } from "./helpers.js";
 
 function createApp(t, options = {}) {
@@ -29,6 +30,8 @@ function createApp(t, options = {}) {
     emptyTitle: makeElement(),
     emptySub: makeElement(),
     playerMarker: makeElement(),
+    travelIndicator: makeElement(),
+    toast: makeElement(),
     styleBtn: makeElement(),
     followBtn: makeElement(),
   };
@@ -402,4 +405,158 @@ test("App: loadArtwork failure sets error state and overlay text", async (t) => 
   assert.equal(app.assetsError, "data.win is not readable (404)");
   assert.equal(elements.emptyTitle.textContent, "Map artwork failed to load");
   assert.ok(elements.emptySub.textContent.includes("data.win is not readable (404)."));
+});
+
+
+function setupTravel(t, { send, commands = true, helloCommands = true } = {}) {
+  const ctx = createApp(t);
+  const { app, elements, window } = ctx;
+  const sent = [];
+  const haptics = [];
+  const bridge = {
+    info: { commands },
+    send(line) {
+      if (send) return send(line);
+      sent.push(line);
+      return true;
+    },
+    haptic(ms) {
+      haptics.push(ms);
+    },
+  };
+  window.droiddeck = bridge;
+  app.backendInfo = { type: "hello", status: "live", capabilities: { commands: helloCommands } };
+  app.artwork = {
+    markerMeta: { s_marker_map_save: { w: 32, h: 32, ox: 16, oy: 16 } },
+  };
+  app.markerItems = [{
+    key: "49,23",
+    room: "AN_04",
+    sprite: "s_marker_map_save",
+    sprite_zoom: "s_marker_map_save",
+    x: 49,
+    y: 23,
+    x_zoom: 49,
+    y_zoom: 23,
+    image_index: 0,
+  }];
+  const anchor = app.camera.worldToScreen(49 * 24, 23 * 16, 538, 405);
+  return { ...ctx, bridge, sent, haptics, anchor };
+}
+
+test("App: holding a save tent for 2 s sends the travel command once", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = setupTravel(t);
+  const { app, elements, anchor, sent: sentLines, haptics } = s;
+
+  const down = makePointerEvent({ id: 1, x: anchor.x, y: anchor.y });
+  elements.map.emit("pointerdown", down);
+  assert.equal(down.prevented, true);
+  assert.equal(elements.map.classList.contains("dragging"), false);
+  assert.equal(elements.travelIndicator.className, "visible charging");
+  assert.equal(elements.travelIndicator.style.props["--travel-ms"], "2000ms");
+  assert.equal(elements.travelIndicator.style.props["--travel-scale"], "2");
+  assert.ok(elements.travelIndicator.style.transform.startsWith("translate("));
+
+  t.mock.timers.tick(1999);
+  assert.equal(sentLines.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(sentLines.length, 1);
+  assert.equal(sentLines[0], '{"type":"travel","key":"49,23","room":"AN_04"}');
+  assert.equal(elements.travelIndicator.className, "visible done");
+  assert.deepEqual(haptics, [15]);
+
+  // Holding longer does not send again; moving does not pan.
+  elements.map.emit("pointermove", makePointerEvent({ id: 1, x: anchor.x + 60, y: anchor.y }));
+  t.mock.timers.tick(5000);
+  assert.equal(sentLines.length, 1);
+  assert.equal(app.camera.x, 1290);
+
+  elements.map.emit("pointerup", makePointerEvent({ id: 1, x: anchor.x + 60, y: anchor.y }));
+  assert.equal(elements.travelIndicator.className, "");
+
+  // ok:true finishes quietly.
+  app.handleLine(JSON.stringify({ type: "travel_result", ok: true, room: "AN_04" }));
+  assert.equal(elements.travelIndicator.className, "");
+  assert.equal(elements.toast.className, "");
+});
+
+test("App: travel_result failure shows a short toast message", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { app, elements } = createApp(t);
+  app.travelIndicator.start({ x: 10, y: 20 });
+  app.handleLine(JSON.stringify({
+    type: "travel_result", ok: false, room: "AN_04", error: "unknown_tent",
+  }));
+  assert.equal(elements.travelIndicator.className, "");
+  assert.equal(elements.toast.className, "visible");
+  assert.equal(elements.toast.textContent, "Save tent is no longer available.");
+
+  app.handleLine(JSON.stringify({
+    type: "travel_result", ok: false, room: "AN_04", error: "not_ready",
+  }));
+  assert.equal(elements.toast.textContent, "Game is not ready yet.");
+});
+
+test("App: travel hold cancels on movement and does not send", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = setupTravel(t);
+  const { app, elements, anchor } = s;
+
+  elements.map.emit("pointerdown", makePointerEvent({ id: 1, x: anchor.x, y: anchor.y }));
+  t.mock.timers.tick(1500);
+  elements.map.emit("pointermove", makePointerEvent({
+    id: 1, x: anchor.x + 20, y: anchor.y,
+  }));
+  assert.equal(elements.travelIndicator.className, "");
+  t.mock.timers.tick(3000);
+  assert.equal(s.sent.length, 0);
+  assert.equal(app.camera.x, 1290);
+
+  // The same drag now pans normally.
+  elements.map.emit("pointermove", makePointerEvent({
+    id: 1, x: anchor.x + 40, y: anchor.y,
+  }));
+  assert.ok(app.camera.x < 1290);
+  elements.map.emit("pointerup", makePointerEvent({
+    id: 1, x: anchor.x + 40, y: anchor.y,
+  }));
+});
+
+test("App: travel hold unavailable without droiddeck, permission or capability", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cases = [
+    { name: "no bridge", setup: (s) => { delete s.window.droiddeck; } },
+    { name: "info.commands false", setup: (s) => { s.window.droiddeck.info.commands = false; } },
+    { name: "hello commands false", setup: (s) => { s.app.backendInfo.capabilities.commands = false; } },
+    { name: "send returns false", setup: (s) => { s.window.droiddeck.send = () => false; } },
+    { name: "send throws", setup: (s) => { s.window.droiddeck.send = () => { throw new Error("boom"); }; } },
+  ];
+  for (const c of cases) {
+    const s = setupTravel(t);
+    c.setup(s);
+    const hit = s.app.hitTravel(s.anchor);
+    assert.ok(hit, c.name);
+    assert.doesNotThrow(() => s.app.handleTravelHoldComplete(hit), c.name);
+    assert.equal(s.elements.travelIndicator.className, "", c.name);
+    assert.equal(s.elements.toast.className, "visible", c.name);
+    assert.equal(s.elements.toast.textContent, "Fast travel unavailable.", c.name);
+    assert.equal(s.sent.length, 0, c.name);
+  }
+});
+
+test("App: style change cancels an active travel hold", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const s = setupTravel(t);
+  s.elements.map.emit("pointerdown", makePointerEvent({
+    id: 1, x: s.anchor.x, y: s.anchor.y,
+  }));
+  assert.equal(s.elements.travelIndicator.className, "visible charging");
+  s.app.toggleStyle();
+  assert.equal(s.elements.travelIndicator.className, "");
+  t.mock.timers.tick(4000);
+  assert.equal(s.sent.length, 0);
+  s.elements.map.emit("pointerup", makePointerEvent({
+    id: 1, x: s.anchor.x, y: s.anchor.y,
+  }));
 });

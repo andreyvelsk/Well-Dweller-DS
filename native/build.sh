@@ -20,17 +20,20 @@ python3 gen_profiles.py
   well_dweller_proxy.c \
   src/winmm_proxy.c \
   src/platform/log.c \
+  src/platform/linebuf.c \
   src/platform/mem.c \
   src/platform/net.c \
   src/platform/scan.c \
   src/platform/sha256.c \
   src/platform/time_util.c \
+  src/game/fast_travel.c \
   src/game/globals.c \
   src/game/map.c \
   src/game/markers.c \
   src/game/player.c \
   src/game/profile.c \
   src/game/rvalue.c \
+  src/protocol/commands.c \
   src/protocol/json.c \
   src/protocol/messages.c \
   src/app/backend.c \

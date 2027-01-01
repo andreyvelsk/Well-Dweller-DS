@@ -41,6 +41,15 @@ export const MAP_EDGE_ALPHA = 0.55; // alpha at the explored edge, fading to 0
 export const STYLE_STORAGE_KEY = "wd_map_style";
 export const DATA_WIN_URL = "/game/data.win";
 
+// Fast travel via save-tent markers (hold on the tent icon ~2 s, like holding
+// A in the in-game map).
+export const TRAVEL_SPRITE = "s_marker_map_save";
+export const TRAVEL_HOLD_MS = 2000;
+export const TRAVEL_HOLD_SCALE = 2; // held tent sprite + progress outline scale
+export const TRAVEL_MOVE_TOLERANCE = 12; // CSS px of finger movement before hold cancels
+export const TRAVEL_HIT_PADDING = 8; // CSS px added around the marker sprite
+export const TRAVEL_HIT_MIN_SIZE = 36; // CSS px minimum touch target side
+
 export const GRID_SPRITE = "s_map_small";
 export const MAP_SPRITES = Object.freeze([
   "s_map_small",

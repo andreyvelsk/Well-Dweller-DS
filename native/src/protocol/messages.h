@@ -11,5 +11,6 @@ int wd_msg_maybe_hello(const wd_backend *b);
 int wd_msg_send_map(void);
 int wd_msg_send_state(uint64_t anchor);
 int wd_msg_poll_markers(void);
+int wd_msg_send_travel_result(int ok, const char *room, const char *error);
 
 #endif

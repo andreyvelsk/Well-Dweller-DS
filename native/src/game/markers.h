@@ -13,6 +13,7 @@ typedef struct {
     int has_image_index;
     int wave, animate, animate_small, destroy;
     int valid;
+    uint64_t room_rv; /* address of the live room RValue in the marker struct */
 } wd_marker_info;
 
 void wd_markers_set_anchor(uint64_t anchor);

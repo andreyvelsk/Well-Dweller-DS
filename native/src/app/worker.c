@@ -2,12 +2,14 @@
 #include "app/backend.h"
 #include "app/high_scan.h"
 #include "app/worker.h"
+#include "game/fast_travel.h"
 #include "game/globals.h"
 #include "game/map.h"
 #include "game/markers.h"
 #include "game/profile.h"
 #include "platform/log.h"
 #include "platform/net.h"
+#include "protocol/commands.h"
 #include "protocol/json.h"
 #include "protocol/messages.h"
 
@@ -33,6 +35,7 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
                 WD_DLL_VERSION, (unsigned long)GetCurrentProcessId());
 
     wd_profile_select();
+    wd_fast_travel_reset();
     if (!wd_map_init() || !wd_map_cand_init(&g_high_map_ctx)) {
         wd_log_line("initialization failed: map buffers could not be allocated");
         return 0;
@@ -114,6 +117,20 @@ DWORD WINAPI wd_worker_thread(LPVOID arg) {
             wd_log_line("connection closed by peer");
             reconnect_with_delay(connect_state_logged);
             continue;
+        }
+
+        /* Drain complete command lines received from the page (line-buffered
+         * in net.c across recv chunks and batched messages). */
+        char cmd_line[1024];
+        for (;;) {
+            int lr = wd_net_take_line(cmd_line, sizeof(cmd_line));
+            if (lr == 0) break;
+            if (lr < 0) {
+                wd_log_line("command ignored: line too long");
+                continue;
+            }
+            if (!cmd_line[0]) continue;
+            wd_cmd_dispatch(cmd_line, backend.game_ready && !backend.new_game_mode);
         }
 
         wd_high_job_kind done = wd_high_scan_collect();

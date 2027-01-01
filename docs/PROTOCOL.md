@@ -15,7 +15,9 @@ string via `droiddeck.onMessage(fn)`.
 - Messages are produced by the backend modules under `native/src/`; field-level
   details of the memory reading are in [`native/README.md`](../native/README.md).
 
-There are four message types: `hello`, `state`, `map`, `markers`.
+Game-to-page message types are `hello`, `state`, `map`, `markers` and
+`travel_result`. Page-to-game commands are JSON lines described under
+[Commands (page → game)](#commands-page--game).
 
 ## `hello`
 
@@ -31,7 +33,7 @@ of the backend's periodic snapshot refresh (~5 s, same content).
  "profile_source":"fallback","profile_match":false,
  "exe_sha256":"<64 hex chars or empty>","exe_size":12345678,
  "status":"waiting_for_game",
- "capabilities":{"state":false,"map":false,"markers":false}}
+ "capabilities":{"state":false,"map":false,"markers":false,"commands":true}}
 ```
 
 | Field | Type | Meaning |
@@ -48,6 +50,7 @@ of the backend's periodic snapshot refresh (~5 s, same content).
 | `capabilities.state` | boolean | Globals anchor is known and `state` lines are being produced. |
 | `capabilities.map` | boolean | Live `map_full` mask is available. |
 | `capabilities.markers` | boolean | Live marker table is available (enabled in the bundled profile). |
+| `capabilities.commands` | boolean | Backend accepts page commands (`travel`); true when the profile enables both fast travel and markers. A command still fails with `not_ready`/`unknown_tent` until live gameplay data is available. |
 
 The page treats `hello` as an informational snapshot. A `fallback` profile is
 normal for builds shipped before the executable hash was recorded; after a
@@ -189,6 +192,82 @@ the game at runtime (see [`FRONTEND.md`](FRONTEND.md)).
 In both styles the view auto-fits the bounding box of the opened (`'2'`) cells
 to the visible area (reference max scale: 2.0 grid, 0.75 painted).
 
+## Commands (page → game)
+
+The page may send UTF-8 JSON objects, one per line (`\n`-terminated), over the
+same loopback link. The package requests the `commands` permission for this
+(alongside `game-files:read` for runtime artwork extraction). Incoming data is
+line-buffered in the DLL across `recv` chunks; multiple lines in one chunk and
+a line split across chunks are handled. Empty lines are ignored. Malformed
+JSON lines are logged and ignored; a valid command with an unknown `type`
+returns an error result.
+
+### `travel`
+
+Fast-travel to a save-tent marker on the live in-game map (the "hold A on a
+tent" fast-travel action), without opening the map:
+
+```json
+{"type":"travel","key":"49,23","room":"AN_04"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `type` | string | Must be `"travel"`. |
+| `room` | string | Required target room from the tent marker, e.g. `"AN_04"`. |
+| `key` | string | Optional marker key, e.g. `"49,23"`; when present it must match too. |
+
+The backend validates the target against the live `markers` list before
+writing anything: the marker must have `sprite` or `sprite_zoom` equal to
+`s_marker_map_save`, its `room` must equal the requested room (and `key` when
+provided), and its live room RValue must be a valid non-empty string. It then
+locates the live `o_Game_Control` instance (cached, rescanned on validation
+failure), sets `tel_room` to the marker's room string (retaining the YYString
+reference), sets `load_text = 1.0` and `alarm[1] = 2`, which makes the game run
+its own room transition. The current game must be loaded and ready; commands
+are rejected otherwise.
+
+### `travel_result`
+
+Sent to the page for every `travel` attempt and for valid commands with an
+unknown type:
+
+```json
+{"type":"travel_result","ok":true,"room":"AN_04"}
+{"type":"travel_result","ok":false,"room":"AN_04","error":"unknown_tent"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ok` | boolean | `true` when the travel was triggered. |
+| `room` | string | Matched room on success; the requested room (or `""`) on failure. |
+| `error` | string | Present only when `ok` is `false`. |
+
+Error codes:
+
+| `error` | Meaning |
+| --- | --- |
+| `invalid_command` | Reserved for malformed commands (currently malformed lines are ignored). |
+| `unknown_command` | Valid JSON command with a `type` other than `"travel"`. |
+| `missing_room` | `travel` command without a non-empty `room`. |
+| `not_ready` | Game save is not ready (intro/loading/no live gameplay yet). |
+| `markers_unavailable` | Live `_map_mark_wrapper` marker table could not be read. |
+| `unknown_tent` | No live save-tent marker matched `room` (and `key`), or its room RValue is invalid. |
+| `travel_disabled` | Active profile has fast travel disabled. |
+| `game_control_unavailable` | Live `o_Game_Control` or its variable hash could not be found. |
+| `write_failed` | Writing the game memory (string refcount, `tel_room`, `load_text`, alarm) failed. |
+
+Page behaviour: the page sends `travel` only after the user holds a save-tent
+marker (`s_marker_map_save` in `sprite` or `sprite_zoom`) on the map for
+~2 seconds (touch or mouse), once per press, and only when the bridge exposes
+`droiddeck.send` with the `commands` permission and the backend has not
+reported `capabilities.commands: false`. On `travel_result` `ok:true` it just
+clears the hold indicator; on `ok:false` it clears the indicator and shows a
+short toast describing the error (for example `unknown_tent` → "Save tent is
+no longer available."). If the bridge or permission is missing, or `send()`
+returns `false`/throws, the page shows "Fast travel unavailable." instead of
+retrying.
+
 ## Connection notes
 
 - The backend reconnects every 500 ms if the listener is absent or the
@@ -199,5 +278,6 @@ to the visible area (reference max scale: 2.0 grid, 0.75 painted).
   refreshed every ~5 seconds on the existing connection, so a page/WebView
   reload recovers without a game restart (and without waiting for a new TCP
   connection, which DroidDeck keeps open across page reloads).
-- Page-to-game commands are currently ignored by the backend (and the package
-  requests no `commands` permission).
+- Page-to-game commands are accepted (package permission `commands`); `travel`
+  is handled as described above. The link framing stays newline-delimited in
+  both directions.

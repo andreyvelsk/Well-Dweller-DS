@@ -20,9 +20,9 @@ live in profiles under `native/profiles/`; see
 | Path | Purpose |
 | --- | --- |
 | `native/well_dweller_proxy.c` | Thin DLL entry point (`DllMain`, starts the worker thread). |
-| `native/src/platform/` | Win32 layer: logging, memory reads, pattern scanning, loopback sockets, SHA-256, time. |
-| `native/src/game/` | Game memory layer: profile selection, GML RValues, globals block, player filter, `map_full`, markers. |
-| `native/src/protocol/` | JSON helpers and line builders for `hello`, `state`, `map`, `markers`. |
+| `native/src/platform/` | Win32 layer: logging, memory reads/writes, pattern scanning, loopback sockets, line buffering, SHA-256, time. |
+| `native/src/game/` | Game memory layer: profile selection, GML RValues, globals block, player filter, `map_full`, markers, fast travel. |
+| `native/src/protocol/` | JSON helpers, page command parsing/dispatch and line builders for `hello`, `state`, `map`, `markers`, `travel_result`. |
 | `native/src/app/` | Application layer: backend status, background full scans, worker loop. |
 | `native/src/winmm_proxy.c` | The six real WinMM exports imported by `WellDweller.exe`. |
 | `native/winmm_stubs.c` | Stub exports for the rest of the WinMM API so the DLL still loads if an updated game imports another entry point. |
@@ -163,8 +163,8 @@ companion for a new game build, add a profile with the new executable hash.
 - Immediately after the token the DLL sends `hello`: DLL/protocol version,
   selected profile, executable fingerprint, current status
   (`waiting_for_game`, `loading_save`, `searching_map`, `live_no_markers`,
-  `live`) and `capabilities` (`state`, `map`, `markers`). `hello` is re-sent
-  whenever that capability/status state changes.
+  `live`) and `capabilities` (`state`, `map`, `markers`, `commands`).
+  `hello` is re-sent whenever that capability/status state changes.
 - On reconnect the cached `map` line is re-sent immediately and `markers` are
   re-sent on the next poll. Because DroidDeck keeps the game TCP link open
   across a WebView reload, the worker also refreshes the complete cached
@@ -172,9 +172,12 @@ companion for a new game build, add a profile with the new executable hash.
   snapshots are idempotent (`markers.rev` increases only when content
   changes). A reloaded page therefore recovers without a game restart or a
   new TCP connection. `state` continues at ~5 Hz.
-- Incoming lines are read only to detect a closed connection; page commands
-  are currently ignored. This is why the package requests no `commands`
-  permission.
+- Incoming page commands are line-buffered in `platform/linebuf.c`: multiple
+  lines in one `recv` chunk and a line split across chunks are both handled,
+  and overlong lines are dropped up to the next newline. The worker drains
+  complete lines each tick and dispatches them (`protocol/commands.c`). The
+  package requests the `commands` permission; the current command is `travel`
+  (see below). `travel_result` lines are sent back on the same link.
 - TCP_NODELAY is set, and each JSON message is sent as one line terminated by
   `\n`. Send timeout is 1 second.
 - Logs never contain the token value (only `present`/`MISSING` and length).
@@ -230,9 +233,31 @@ All layout constants come from the selected profile. For the bundled
   The chain is resolved on every read, so table reallocation and handle
   changes (save reload/new game) are followed automatically. Stale magic
   blocks, hidden/teleport wrappers and save JSON maps in memory are ignored.
-  The reader walks buckets, decodes each marker struct from its 0x200-byte
-  field hash table using the profile's `markers.field_ids`, and emits the
-  full marker list on first read and whenever any field changes.
+  The reader walks buckets, decodes each marker struct from its field hash
+  table using the profile's `markers.field_ids`, and emits the full marker
+  list on first read and whenever any field changes. The field table is
+  read using the live hash mask (`gc + 0x08`): exactly `mask + 1` 16-byte
+  entries are read from the entries pointer (`gc + 0x10`), clamped to 64
+  entries, so smaller struct tables do not bleed into adjacent allocations.
+  The `_room` field's live RValue pointer is kept on the decoded marker for
+  fast travel.
+- **Fast travel** (`game/fast_travel.c`): the game's own fast-travel path is
+  triggered by `{"type":"travel","key":"49,23","room":"AN_04"}` from the page.
+  The backend validates the target against live markers (`sprite` or
+  `sprite_zoom` == `s_marker_map_save`, matching `room`, optional `key`, valid
+  kind-1 string room RValue), locates the unique live `o_Game_Control` by
+  scanning RW memory for the CInstance vtable at
+  `module_base + fast_travel.cinstance_vtable_rva` and checking its variable
+  hash contains both `tel_room` and `load_text` variable IDs (read at runtime
+  from the profile .data slot RVAs), then:
+  1. increments the marker room YYString refcount (`descriptor + 8`),
+  2. copies the marker's room RValue into the instance `tel_room` RValue,
+  3. writes `load_text = 1.0` (real RValue),
+  4. writes `alarm[1] = 2` at `instance + fast_travel.alarm_offset + 4`.
+  The instance pointer is cached and re-validated before each write; a stale
+  cache triggers a rescan. The old `tel_room` string is not decremented (small
+  one-time leak per travel, avoiding GC-thread races). Failures return a
+  `travel_result` error and never write partial state before validation.
 
 Readiness and rescans:
 
@@ -300,7 +325,15 @@ A profile JSON contains everything that normally moves between game builds:
   `WellDweller.exe` `.data` holding the DS handle array pointer; added to the
   runtime main module base),
   `data_offset`, `min_table_size`, `size_alignment`, `max_table_size`,
-  `max_entries`, `field_ids`.
+  `max_entries`, `field_ids`;
+- `fast_travel`: `enabled`, `cinstance_vtable_rva`, `tel_room_var_rva`,
+  `load_text_var_rva`, `alarm_offset`, `alarm_index`, `alarm_value`,
+  `scan_limit`, `hash_ptr_offset`, `hash_mask_offset`, `hash_entries_offset`,
+  `hash_max_entries` (all added to the bundled profile: vtable RVA
+  `0x3914410`, `tel_room` slot RVA `0x4265780`, `load_text` slot RVA
+  `0x4264f50`, alarm offset `0x130` / index `1` / value `2`, scan limit
+  `0x60000000`, hash pointer offset `8`, mask offset `8`, entries offset
+  `16`).
 
 `native/gen_profiles.py` validates ranges and duplicates and generates
 `native/wd_profiles.h`. Run it directly with `--check` to validate profiles
@@ -333,16 +366,28 @@ map not found yet) or `live_no_markers` (map works, marker table not found).
 
 ## Protocol
 
-The DLL emits four line-delimited JSON message types:
+The DLL emits five line-delimited JSON message types:
 
 - `hello` — on connect and when status/capabilities change
 - `state` — every ~200 ms (5 Hz) once the globals anchor is known
 - `map` — on first read, on mask change, and on reconnect
 - `markers` — on first read, on change, and after reconnect
+- `travel_result` — after each `travel` command (success or error)
 
-See [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) for field-level documentation and
-examples. The page treats every `map` and `markers` message as a complete
-state for that topic, never as a diff.
+The page can send newline-delimited JSON commands back over the same link.
+Currently `travel` is supported:
+
+```json
+{"type":"travel","key":"49,23","room":"AN_04"}
+```
+
+→ `{"type":"travel_result","ok":true,"room":"AN_04"}` or
+`{"type":"travel_result","ok":false,"room":"AN_04","error":"unknown_tent"}`.
+Malformed lines are logged and ignored; unknown command types return
+`error:"unknown_command"`. See [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) for
+field-level documentation, validation rules and the full error list. The page
+treats every `map` and `markers` message as a complete state for that topic,
+never as a diff.
 
 ## Testing locally
 
@@ -393,8 +438,11 @@ Then fully restart Well Dweller. Useful checks:
   and `hello.capabilities.markers` is `true` once the live marker table is
   found. Set `markers.enabled: false` in a profile if the table layout is not
   verified for that build.
-- **No commands**: the DLL does not accept page commands yet; all incoming
-  data is ignored.
+- **Commands**: the DLL accepts page commands (`travel` via fast travel) and
+  requests the `commands` permission. Fast travel requires the live marker
+  table, a loaded save and the fast-travel block in the active profile; it
+  writes directly into the game's `o_Game_Control` alarm path, so verify it
+  after a game update. Other command types return `unknown_command`.
 - **Reconnect behaviour**: cached `map` and `markers` are re-sent on reconnect;
   `state` continues at 5 Hz. A page reload does not require restarting the
   game.

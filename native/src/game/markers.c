@@ -24,8 +24,11 @@
  * Buckets are 16-byte entries at (magic + marker_data_offset), pointing to a
  * node whose +0x18 field is the key RValue pointer; the value RValue follows
  * the key RValue (+0x10) and is kind 6 = struct object.  A marker struct
- * points via gc at +8 / gc+0x10 to its 0x200-byte fixed-field hash table:
+ * points via gc at +8; the gc header holds the mask at +0x08 and the entries
+ * pointer at +0x10. The field table has (mask + 1) 16-byte entries:
  *   { RValue* value_ptr; uint32_t field_id; uint32_t field_id + 1; }
+ * Only the live (mask + 1) entries are read (clamped to 64 entries), so a
+ * smaller struct table never bleeds into an adjacent allocation.
  *
  * The live table is resolved on every read from the current handle, so table
  * reallocations and handle changes (save reload / new game) are followed
@@ -49,26 +52,39 @@ static int marker_parse_obj(uint64_t obj, wd_marker_info *m) {
     uint64_t gc;
     memcpy(&gc, ob + 8, 8);
     if (!wd_ptr_ok(gc)) return 0;
+    /* Struct hash header: +0x08 mask (entry count - 1), +0x10 entries ptr.
+     * Read only the live (mask + 1) entries, clamped to a sane maximum so a
+     * smaller struct table cannot bleed into an adjacent allocation. */
+    uint8_t gh[0x18];
+    if (!wd_rpm(gc, gh, sizeof(gh))) return 0;
+    uint32_t mask = 0;
     uint64_t table = 0;
-    if (!wd_rpm(gc + 0x10, &table, 8)) return 0;
+    memcpy(&mask, gh + 8, 4);
+    memcpy(&table, gh + 0x10, 8);
     if (!wd_ptr_ok(table) || (table & 0xFULL)) return 0;
-    uint8_t tbl[0x200];
-    if (!wd_rpm(table, tbl, sizeof(tbl))) return 0;
+    uint64_t n_entries = (uint64_t)mask + 1ULL;
+    if (n_entries > 64ULL) n_entries = 64ULL; /* at most 0x400 bytes */
+    size_t tbl_len = (size_t)n_entries * 16u;
+    uint8_t tbl[0x400];
+    if (!wd_rpm(table, tbl, tbl_len)) return 0;
     int got_x = 0, got_y = 0, got_xz = 0, got_yz = 0;
-    for (int off = 0; off < 0x200; off += 16) {
+    for (size_t off = 0; off < tbl_len; off += 16) {
         uint64_t vptr;
         uint32_t lo, hi;
         memcpy(&vptr, tbl + off, 8);
         memcpy(&lo, tbl + off + 8, 4);
         memcpy(&hi, tbl + off + 12, 4);
-        if (lo == 0 || hi != lo + 1) continue;
+        if (lo == 0 || hi != ((lo + 1U) & 0x7fffffffU)) continue;
         if (!wd_ptr_ok(vptr)) continue;
         if (lo == profile->fid_wave) wd_rv_bool_at(vptr, &m->wave);
         else if (lo == profile->fid_xpos) got_x = wd_rv_real_at(vptr, &m->x);
         else if (lo == profile->fid_xpos_zoom) got_xz = wd_rv_real_at(vptr, &m->x_zoom);
         else if (lo == profile->fid_ypos) got_y = wd_rv_real_at(vptr, &m->y);
         else if (lo == profile->fid_ypos_zoom) got_yz = wd_rv_real_at(vptr, &m->y_zoom);
-        else if (lo == profile->fid_room) wd_rv_string_at(vptr, m->room, sizeof(m->room));
+        else if (lo == profile->fid_room) {
+            m->room_rv = vptr;
+            wd_rv_string_at(vptr, m->room, sizeof(m->room));
+        }
         else if (lo == profile->fid_sprite_zoom) wd_rv_string_at(vptr, m->sprite_zoom, sizeof(m->sprite_zoom));
         else if (lo == profile->fid_sprite) wd_rv_string_at(vptr, m->sprite, sizeof(m->sprite));
         else if (lo == profile->fid_destroy) wd_rv_bool_at(vptr, &m->destroy);

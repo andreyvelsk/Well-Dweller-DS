@@ -57,11 +57,30 @@ int wd_range_readable(uint64_t addr, size_t n) {
     return test_mem_at(addr, n) != NULL;
 }
 
+int wd_range_writable(uint64_t addr, size_t n) {
+    if (n == 0) return 1;
+    return test_mem_at(addr, n) != NULL;
+}
+
 int wd_rpm(uint64_t addr, void *buf, size_t n) {
     const uint8_t *src = test_mem_at(addr, n);
     if (!src) return 0;
     memcpy(buf, src, n);
     return 1;
+}
+
+int wd_wpm(uint64_t addr, const void *buf, size_t n) {
+    uint8_t *dst = test_mem_at(addr, n);
+    if (!dst) return 0;
+    memcpy(dst, buf, n);
+    return 1;
+}
+
+int wd_u32_increment(uint64_t addr) {
+    uint32_t v = 0;
+    if (!wd_rpm(addr, &v, 4)) return 0;
+    v++;
+    return wd_wpm(addr, &v, 4);
 }
 
 int wd_read_u32(uint64_t addr, uint32_t *out) {
@@ -232,6 +251,18 @@ static wd_profile g_profile = {
     .fid_animate = 0x18aba,
     .fid_animate_small = 0x18abb,
     .fid_image_index = 0x18af3,
+    .fast_travel_enabled = 1,
+    .ft_cinstance_vtable_rva = 0x3914410ULL,
+    .ft_tel_room_var_rva = 0x4265780ULL,
+    .ft_load_text_var_rva = 0x4264f50ULL,
+    .ft_alarm_offset = 0x130,
+    .ft_alarm_index = 1,
+    .ft_alarm_value = 2,
+    .ft_scan_limit = 0x60000000ULL,
+    .ft_hash_ptr_offset = 8,
+    .ft_hash_mask_offset = 8,
+    .ft_hash_entries_offset = 16,
+    .ft_hash_max_entries = 4096,
 };
 
 const wd_profile *test_profile(void) { return &g_profile; }

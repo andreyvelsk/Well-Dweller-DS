@@ -43,7 +43,7 @@ static int send_hello_line(const wd_backend *b) {
         "\"profile_source\":\"%s\",\"profile_match\":%s,"
         "\"exe_sha256\":\"%s\",\"exe_size\":%llu,"
         "\"status\":\"%s\","
-        "\"capabilities\":{\"state\":%s,\"map\":%s,\"markers\":%s}}\n",
+        "\"capabilities\":{\"state\":%s,\"map\":%s,\"markers\":%s,\"commands\":%s}}\n",
         WD_DLL_VERSION, WD_PROTOCOL_VERSION,
         profile->id, profile->display_name,
         profile->game_version, profile->game_build,
@@ -54,7 +54,8 @@ static int send_hello_line(const wd_backend *b) {
         wd_backend_status(b),
         b->anchor_found ? "true" : "false",
         wd_map_scanned() ? "true" : "false",
-        wd_markers_found() ? "true" : "false");
+        wd_markers_found() ? "true" : "false",
+        (profile->fast_travel_enabled && profile->markers_enabled) ? "true" : "false");
     if (n <= 0 || n >= (int)sizeof(buf)) return 0;
     return wd_net_send(buf, (size_t)n);
 }
@@ -207,6 +208,28 @@ int wd_msg_send_state(uint64_t anchor) {
         px, py, raw_x_s, raw_y_s, ox, oy, room_s,
         map_pos_s, zx, zy, cell_s, gt, cur, wd_map_rev());
     if (n < 0 || n >= (int)sizeof(buf)) return 0;
+    return wd_net_send(buf, (size_t)n);
+}
+
+/* returns 1 ok (sent if changed), 0 socket failure, -1 table invalid */
+int wd_msg_send_travel_result(int ok, const char *room, const char *error) {
+    char room_esc[512];
+    if (!wd_json_escape(room_esc, sizeof(room_esc), room ? room : "")) return 0;
+    char buf[1024];
+    int n;
+    if (ok) {
+        n = _snprintf(buf, sizeof(buf),
+                      "{\"type\":\"travel_result\",\"ok\":true,\"room\":\"%s\"}\n",
+                      room_esc);
+    } else {
+        char err_esc[128];
+        const char *err = (error && error[0]) ? error : "error";
+        if (!wd_json_escape(err_esc, sizeof(err_esc), err)) return 0;
+        n = _snprintf(buf, sizeof(buf),
+                      "{\"type\":\"travel_result\",\"ok\":false,\"room\":\"%s\",\"error\":\"%s\"}\n",
+                      room_esc, err_esc);
+    }
+    if (n <= 0 || n >= (int)sizeof(buf)) return 0;
     return wd_net_send(buf, (size_t)n);
 }
 

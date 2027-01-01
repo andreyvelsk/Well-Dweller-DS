@@ -182,6 +182,82 @@ def validate_profile(raw: dict, path: Path) -> dict:
         seen[val] = name
         field_ids[name] = val
 
+    ft_raw = raw.get("fast_travel")
+    ft = {
+        "enabled": 0,
+        "cinstance_vtable_rva": 0,
+        "tel_room_var_rva": 0,
+        "load_text_var_rva": 0,
+        "alarm_offset": 0,
+        "alarm_index": 0,
+        "alarm_value": 0,
+        "scan_limit": 0,
+        "hash_ptr_offset": 0,
+        "hash_mask_offset": 0,
+        "hash_entries_offset": 0,
+        "hash_max_entries": 0,
+    }
+    if ft_raw is not None:
+        if not isinstance(ft_raw, dict):
+            fail(f"{where}.fast_travel: object expected")
+        ft_enabled = bool(ft_raw.get("enabled", False))
+        vtable_rva = parse_int(ft_raw.get("cinstance_vtable_rva"),
+                               f"{where}.fast_travel.cinstance_vtable_rva")
+        tel_rva = parse_int(ft_raw.get("tel_room_var_rva"),
+                            f"{where}.fast_travel.tel_room_var_rva")
+        load_rva = parse_int(ft_raw.get("load_text_var_rva"),
+                             f"{where}.fast_travel.load_text_var_rva")
+        for label, rva in (("cinstance_vtable_rva", vtable_rva),
+                           ("tel_room_var_rva", tel_rva),
+                           ("load_text_var_rva", load_rva)):
+            if rva < 0x10000 or rva >= 0x100000000:
+                fail(f"{where}.fast_travel.{label} out of range")
+        alarm_offset = parse_int(ft_raw.get("alarm_offset"),
+                                 f"{where}.fast_travel.alarm_offset")
+        alarm_index = parse_int(ft_raw.get("alarm_index"),
+                                f"{where}.fast_travel.alarm_index")
+        alarm_value = parse_int(ft_raw.get("alarm_value"),
+                                f"{where}.fast_travel.alarm_value")
+        if alarm_offset < 0 or alarm_offset > 0x2000:
+            fail(f"{where}.fast_travel.alarm_offset out of range")
+        if alarm_index < 0 or alarm_index > 11:
+            fail(f"{where}.fast_travel.alarm_index must be 0..11")
+        if alarm_value < 0 or alarm_value > 1000000:
+            fail(f"{where}.fast_travel.alarm_value out of range")
+        scan_limit = parse_int(ft_raw.get("scan_limit", "0x60000000"),
+                               f"{where}.fast_travel.scan_limit")
+        if scan_limit <= 0 or scan_limit >= 0x7FFFFFFF0000:
+            fail(f"{where}.fast_travel.scan_limit out of range")
+        hash_ptr_offset = parse_int(ft_raw.get("hash_ptr_offset"),
+                                    f"{where}.fast_travel.hash_ptr_offset")
+        hash_mask_offset = parse_int(ft_raw.get("hash_mask_offset"),
+                                     f"{where}.fast_travel.hash_mask_offset")
+        hash_entries_offset = parse_int(ft_raw.get("hash_entries_offset"),
+                                        f"{where}.fast_travel.hash_entries_offset")
+        for label, off in (("hash_ptr_offset", hash_ptr_offset),
+                           ("hash_mask_offset", hash_mask_offset),
+                           ("hash_entries_offset", hash_entries_offset)):
+            if off < 0 or off > 0x100:
+                fail(f"{where}.fast_travel.{label} out of range")
+        hash_max_entries = parse_int(ft_raw.get("hash_max_entries"),
+                                     f"{where}.fast_travel.hash_max_entries")
+        if hash_max_entries < 16 or hash_max_entries > 65536:
+            fail(f"{where}.fast_travel.hash_max_entries out of range")
+        ft = {
+            "enabled": 1 if ft_enabled else 0,
+            "cinstance_vtable_rva": vtable_rva,
+            "tel_room_var_rva": tel_rva,
+            "load_text_var_rva": load_rva,
+            "alarm_offset": alarm_offset,
+            "alarm_index": alarm_index,
+            "alarm_value": alarm_value,
+            "scan_limit": scan_limit,
+            "hash_ptr_offset": hash_ptr_offset,
+            "hash_mask_offset": hash_mask_offset,
+            "hash_entries_offset": hash_entries_offset,
+            "hash_max_entries": hash_max_entries,
+        }
+
     return {
         "id": pid,
         "display_name": raw["display_name"],
@@ -214,6 +290,7 @@ def validate_profile(raw: dict, path: Path) -> dict:
         "table_align": table_align,
         "max_entries": max_entries,
         "field_ids": field_ids,
+        "fast_travel": ft,
     }
 
 
@@ -288,6 +365,18 @@ def emit_header(profiles: list[dict]) -> str:
         "    uint32_t fid_animate;",
         "    uint32_t fid_animate_small;",
         "    uint32_t fid_image_index;",
+        "    int fast_travel_enabled;",
+        "    uint64_t ft_cinstance_vtable_rva;",
+        "    uint64_t ft_tel_room_var_rva;",
+        "    uint64_t ft_load_text_var_rva;",
+        "    int64_t ft_alarm_offset;",
+        "    uint32_t ft_alarm_index;",
+        "    int32_t ft_alarm_value;",
+        "    uint64_t ft_scan_limit;",
+        "    uint64_t ft_hash_ptr_offset;",
+        "    uint64_t ft_hash_mask_offset;",
+        "    uint64_t ft_hash_entries_offset;",
+        "    uint32_t ft_hash_max_entries;",
         "} wd_profile;",
         "",
     ]
@@ -358,6 +447,18 @@ def emit_header(profiles: list[dict]) -> str:
             f"        {fids['animate']}U,",
             f"        {fids['animate_small']}U,",
             f"        {fids['image_index']}U,",
+            f"        {1 if p['fast_travel']['enabled'] else 0},",
+            f"        {p['fast_travel']['cinstance_vtable_rva']}ULL,",
+            f"        {p['fast_travel']['tel_room_var_rva']}ULL,",
+            f"        {p['fast_travel']['load_text_var_rva']}ULL,",
+            f"        {p['fast_travel']['alarm_offset']}LL,",
+            f"        {p['fast_travel']['alarm_index']}U,",
+            f"        {p['fast_travel']['alarm_value']},",
+            f"        {p['fast_travel']['scan_limit']}ULL,",
+            f"        {p['fast_travel']['hash_ptr_offset']}ULL,",
+            f"        {p['fast_travel']['hash_mask_offset']}ULL,",
+            f"        {p['fast_travel']['hash_entries_offset']}ULL,",
+            f"        {p['fast_travel']['hash_max_entries']}U,",
             "    },",
         ])
     lines.extend([

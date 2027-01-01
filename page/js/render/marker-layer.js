@@ -1,4 +1,5 @@
-import { GRID, MARKER_SCALE, STYLE } from "../config.js";
+import { GRID, MARKER_SCALE } from "../config.js";
+import { markerSpriteName, markerStylePos } from "../domain/markers.js";
 
 // Draws live map markers from `markers` snapshots. Grid style uses x/y +
 // sprite; painted style uses x_zoom/y_zoom + sprite_zoom. Unknown sprite names
@@ -7,26 +8,16 @@ export function drawMarkers(ctx, {
   markers, markerImages, markerMeta, style, camera, viewW, viewH, zoom,
 }) {
   if (!markers || !markers.length) return;
-  const painted = style === STYLE.PAINTED;
   ctx.save();
   for (let i = 0; i < markers.length; i++) {
     const m = markers[i];
     if (!m) continue;
-    const gx = painted
-      ? (typeof m.x_zoom === "number" ? m.x_zoom : m.x)
-      : (typeof m.x === "number" ? m.x : m.x_zoom);
-    const gy = painted
-      ? (typeof m.y_zoom === "number" ? m.y_zoom : m.y)
-      : (typeof m.y === "number" ? m.y : m.y_zoom);
-    if (typeof gx !== "number" || typeof gy !== "number" || !isFinite(gx) || !isFinite(gy)) {
-      continue;
-    }
-    const sp = camera.worldToScreen(gx * GRID.cellW, gy * GRID.cellH, viewW, viewH);
+    const pos = markerStylePos(m, style);
+    if (!pos) continue;
+    const sp = camera.worldToScreen(pos.x * GRID.cellW, pos.y * GRID.cellH, viewW, viewH);
     if (sp.x < -80 || sp.y < -80 || sp.x > viewW + 80 || sp.y > viewH + 80) continue;
 
-    const name = painted
-      ? (m.sprite_zoom || m.sprite)
-      : (m.sprite || m.sprite_zoom);
+    const name = markerSpriteName(m, style);
     const img = name && markerImages[name];
     const meta = name && markerMeta[name];
     if (img && meta) {

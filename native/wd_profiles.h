@@ -67,6 +67,18 @@ typedef struct {
     uint32_t fid_animate;
     uint32_t fid_animate_small;
     uint32_t fid_image_index;
+    int fast_travel_enabled;
+    uint64_t ft_cinstance_vtable_rva;
+    uint64_t ft_tel_room_var_rva;
+    uint64_t ft_load_text_var_rva;
+    int64_t ft_alarm_offset;
+    uint32_t ft_alarm_index;
+    int32_t ft_alarm_value;
+    uint64_t ft_scan_limit;
+    uint64_t ft_hash_ptr_offset;
+    uint64_t ft_hash_mask_offset;
+    uint64_t ft_hash_entries_offset;
+    uint32_t ft_hash_max_entries;
 } wd_profile;
 
 static const wd_profile WD_PROFILES[] = {
@@ -122,6 +134,18 @@ static const wd_profile WD_PROFILES[] = {
         101050U,
         101051U,
         101107U,
+        1,
+        59851792ULL,
+        69621632ULL,
+        69619536ULL,
+        304LL,
+        1U,
+        2,
+        1610612736ULL,
+        8ULL,
+        8ULL,
+        16ULL,
+        4096U,
     },
 };
 

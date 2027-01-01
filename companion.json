@@ -28,6 +28,7 @@
     }
   },
   "permissions": [
-    "game-files:read"
+    "game-files:read",
+    "commands"
   ]
 }

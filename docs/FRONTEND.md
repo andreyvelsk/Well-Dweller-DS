@@ -18,21 +18,23 @@ page/
 │   ├── tokens.css          CSS variables, reset, page typography/background
 │   ├── layout.css          full-screen canvas and drag cursor
 │   ├── controls.css        toolbar buttons, icons, active/style states
-│   └── overlays.css        waiting overlay, player marker, spin animation
+│   └── overlays.css        waiting overlay, player marker, travel outline, toast
 └── js/
     ├── main.js             creates the App, wires droiddeck.onMessage, starts it
     ├── config.js           geometry, zoom limits, sprite names/patterns, URLs
     ├── core/               dependency-free helpers: math, binary reads, StreamCursor
     ├── protocol/           bridge line parsing (JSON object guard)
     ├── domain/             state and rules: Camera, map mask/bbox, player position,
-    │                       marker list extraction, style preference
+    │                       marker list/geometry, fast-travel hit test and
+    │                       command/error mapping, style preference
     ├── assets/             data.win parser (data-win.js -> stream-cursor/binary),
     │                       PNG decode/crop (artwork.js), loader orchestration
     ├── render/             canvas layers: GridLayer, drawPaintedMap, drawMarkers,
     │                       soft-mask (feathered explored mask cache),
     │                       MapRenderer (DPR sizing, frame transform, dispatch)
-    ├── input/              MapGestures: pointer pan and pinch zoom
-    ├── ui/                 EmptyOverlay, MapToolbar, PlayerMarkerOverlay, snapOverlay
+    ├── input/              MapGestures: pointer pan, pinch zoom, save-tent hold
+    ├── ui/                 EmptyOverlay, MapToolbar, PlayerMarkerOverlay,
+    │                       TravelIndicator, Toast, snapOverlay
     └── app/                App composition root: app state, protocol dispatch,
                             follow animation, render scheduling
 ```
@@ -105,6 +107,27 @@ per cell) with a center point and zoom. Both modes share it:
 - **Center & follow button** (`followBtn`): centers the viewport on the player
   and enables continuous camera tracking; a manual map drag disables follow,
   while zooming preserves it. The button shows an active state.
+- **Fast travel (hold on a save-tent marker)**: pressing a save-tent marker
+  (single pointer) starts a 2 s hold instead of a pan. While held, the
+  save-tent sprite is shown enlarged 2× with an accent progress outline that
+  fills along its polygon edge (`#travelIndicator`, SVG/CSS animation, no
+  status badge), so the progress stays visible around the finger, and follow
+  is turned off so the target stays under the finger. Moving more than
+  `TRAVEL_MOVE_TOLERANCE` (12 CSS px),
+  lifting early, adding a second finger (pinch), switching map style or
+  changing the pointer sequence cancels the hold; after a move past the
+  tolerance the same pointer continues as a normal pan from its current
+  position. Completing the hold sends the `travel` command once (only when
+  `window.droiddeck.send` exists, the package has `commands` and the backend
+  did not report `capabilities.commands: false`), gives a 15 ms haptic when
+  available, and keeps the full outline until the finger lifts or
+  `travel_result` arrives; it does not retrigger until the finger is released. A `travel_result`
+  with `ok:true` clears the indicator; `ok:false` clears it and shows a short
+  auto-hiding toast (`#toast`, e.g. `Save tent is no longer available.`).
+  Missing bridge/permission or a `send()` failure shows `Fast travel
+  unavailable.`. When no bridge is present (desktop preview without the
+  stand-in) the map still pans/zooms normally and the hold simply reports the
+  unavailable toast.
 - **Smoothing**: the player marker uses a `0.18s linear` CSS transform
   transition and the followed camera eases toward the live player position
   each frame; transitions are disabled during direct touch pan/pinch and
