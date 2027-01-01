@@ -32,6 +32,7 @@ import { GridLayer } from "../render/grid-layer.js";
 import { MapRenderer } from "../render/map-renderer.js";
 import { MapGestures } from "../input/map-gestures.js";
 import { EmptyOverlay } from "../ui/empty-overlay.js";
+import { GridBackdrop } from "../ui/grid-backdrop.js";
 import { MapToolbar } from "../ui/toolbar.js";
 import { PlayerMarkerOverlay } from "../ui/player-marker.js";
 import { Toast } from "../ui/toast.js";
@@ -49,6 +50,7 @@ export class App {
     this.camera = new Camera(DEFAULT_ZOOM[this.style]);
 
     this.gridLayer = new GridLayer();
+    this.gridBackdrop = new GridBackdrop(byId("gridBackdrop"));
     this.renderer = new MapRenderer(byId("map"), this.gridLayer);
     this.emptyOverlay = new EmptyOverlay(
       byId("empty"), byId("emptyTitle"), byId("emptySub")
@@ -120,6 +122,7 @@ export class App {
       this.assetsReady = true;
       this.assetsError = null;
       this.gridLayer.setSprite(artwork.gridSprite);
+      this.gridBackdrop.setSprite(artwork.backgroundGrid);
       this.playerMarker.setArtwork(artwork.playerIcon, artwork.playerRing);
       this.travelIndicator.setSprite(
         artwork.markerImages && artwork.markerImages[TRAVEL_SPRITE]
@@ -194,6 +197,12 @@ export class App {
     this.renderQueued = false;
     const world = this.worldSize();
     const styleReady = this.styleReady();
+    this.gridBackdrop.update({
+      camera: this.camera,
+      viewW: this.renderer.viewW,
+      viewH: this.renderer.viewH,
+      zoom: this.camera.zoom,
+    });
     this.renderer.render({
       style: this.style,
       camera: this.camera,

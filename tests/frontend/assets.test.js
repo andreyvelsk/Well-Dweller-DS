@@ -370,6 +370,10 @@ function sampleSelected() {
       spr: { name: "s_map_zoom3", w: 3440, h: 3520, ox: 1, oy: 2 },
       tp: tp(0),
     },
+    s_map_grid: {
+      spr: { name: "s_map_grid", w: 100, h: 100, ox: 50, oy: 50 },
+      tp: tp(0),
+    },
     s_player_map_ic: {
       spr: { name: "s_player_map_ic", w: 32, h: 32, ox: 16, oy: 16 },
       tp: tp(1),
@@ -402,6 +406,8 @@ test("artwork: buildArtwork decodes pages and builds all sprite groups", async (
   assert.equal(artwork.height, 900);
   assert.equal(artwork.gridSprite.width, 2580);
   assert.equal(artwork.gridSprite.height, 900);
+  assert.equal(artwork.backgroundGrid.width, 100);
+  assert.equal(artwork.backgroundGrid.height, 100);
 
   assert.equal(artwork.paintedPages.length, PAINTED.pages.length);
   assert.deepEqual(
@@ -433,8 +439,8 @@ test("artwork: buildArtwork decodes pages and builds all sprite groups", async (
   assert.equal(stats.createdUrls, 2);
   assert.equal(stats.revokedUrls, 2);
   assert.equal(stats.loadedImages, 2);
-  // grid + 3 painted + 2 markers + icon + ring
-  assert.equal(dom.created.length, 8);
+  // grid + background grid + 3 painted + 2 markers + icon + ring
+  assert.equal(dom.created.length, 9);
 });
 
 function fullSprites() {
@@ -445,6 +451,7 @@ function fullSprites() {
     { name: "s_map_zoom3", w: 40, h: 40, page: 0 },
     { name: "s_player_map_ic", w: 8, h: 8, page: 1 },
     { name: "s_marker_map_zoom2", w: 8, h: 8, page: 0 },
+    { name: "s_map_grid", w: 100, h: 100, page: 0 },
   ];
 }
 

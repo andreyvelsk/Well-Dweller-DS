@@ -1,3 +1,12 @@
+#gridBackdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-repeat: repeat;
+  background-image: none;
+  opacity: 0;
+}
+
 #map {
   position: fixed;
   inset: 0;

@@ -62,6 +62,7 @@ test("config: sprite lists and marker regex", () => {
     "s_map_zoom",
     "s_map_zoom2",
     "s_map_zoom3",
+    "s_map_grid",
   ]);
   assert.deepEqual(PLAYER_SPRITES, ["s_player_map_ic", "s_marker_map_zoom2"]);
   assert.equal(PLAYER_ICON_SPRITE, "s_player_map_ic");

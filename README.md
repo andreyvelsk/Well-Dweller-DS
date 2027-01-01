@@ -18,7 +18,8 @@ needed to rebuild and extend both sides.
 ## What the companion shows
 
 The live explored map of Well Dweller in two modes (Cell/grid and Painted),
-with the player's position and live in-game map markers. Holding a save-tent
+over the same faint tiled background grid the game draws behind its map
+screen, with the player's position and live in-game map markers. Holding a save-tent
 marker (the purple tent icon) for ~3 seconds triggers fast travel to that
 tent, with a small progress ring around the marker and a brief error toast if
 the game rejects it. Both modes support pinch zoom and free panning of the
@@ -168,9 +169,11 @@ from the installed game's `data.win` through `/game/data.win`
   `wd_map_style`) and center + follow the player in one button (panning the
   map resets follow). Buttons use inline SVG icons; there are no zoom buttons.
 
-Marker sprites are extracted from the same `data.win` texture pages by sprite
-name, together with the player icon (`s_player_map_ic`) and ring
-(`s_marker_map_zoom2`); unknown sprite names fall back to a drawn dot. The
+A faint tiled background grid behind the map uses `s_map_grid` extracted from
+the same `data.win` texture pages; it is aligned in canonical map coordinates
+so it pans and zooms with the map. Marker sprites are extracted from the same
+pages by sprite name, together with the player icon (`s_player_map_ic`) and
+ring (`s_marker_map_zoom2`); unknown sprite names fall back to a drawn dot. The
 page has no status badge and exposes no debug data. The package requests
 `game-files:read` (runtime artwork extraction) and `commands` (fast-travel
 command channel) in `companion.json`; holding a save-tent marker
@@ -278,6 +281,7 @@ chunks `SPRT`, `TPAG`, `STRG` and `TXTR`, and crops these sprites from the
 game's texture pages in the WebView:
 
 - `s_map_small` — grid map sprite (2580×900);
+- `s_map_grid` — 100×100 tiled map-backdrop grid sprite;
 - `s_map_zoom`, `s_map_zoom2`, `s_map_zoom3` — painted map pages
   (3440×3520, cropped at 0.5× for display);
 - `s_player_map_ic`, `s_marker_map_zoom2` — player icon and ring;

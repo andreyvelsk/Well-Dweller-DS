@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { MapToolbar } from "../../page/js/ui/toolbar.js";
 import { EmptyOverlay } from "../../page/js/ui/empty-overlay.js";
 import { PlayerMarkerOverlay } from "../../page/js/ui/player-marker.js";
+import { GridBackdrop } from "../../page/js/ui/grid-backdrop.js";
+import { GRID_BACKDROP } from "../../page/js/config.js";
 import { snapOverlay } from "../../page/js/ui/snap-overlay.js";
 import { makeClassList, makeElement } from "./helpers.js";
 
@@ -250,4 +252,45 @@ test("snapOverlay: toggles snapping class across two animation frames", (t) => {
   frames.shift()();
   assert.equal(classList.contains("snapping"), false);
   assert.equal(frames.length, 0);
+});
+
+
+test("GridBackdrop: sets extracted sprite and aligns tiles with camera", () => {
+  const el = makeElement();
+  const backdrop = new GridBackdrop(el);
+  backdrop.setSprite({ toDataURL: () => "data:image/png;base64,abc" });
+  assert.equal(backdrop.ready, true);
+  assert.equal(el.style.backgroundImage, 'url("data:image/png;base64,abc")');
+  assert.equal(el.style.opacity, String(GRID_BACKDROP.opacity));
+
+  backdrop.update({
+    camera: { x: 300, y: 200 },
+    viewW: 538,
+    viewH: 405,
+    zoom: 1.5,
+  });
+  const tile = (GRID_BACKDROP.tile * 1.5).toFixed(2);
+  assert.equal(el.style.backgroundSize, tile + "px " + tile + "px");
+  assert.equal(
+    el.style.backgroundPosition,
+    (538 / 2 - 300 * 1.5).toFixed(2) + "px " + (405 / 2 - 200 * 1.5).toFixed(2) + "px"
+  );
+});
+
+test("GridBackdrop: handles missing elements and invalid sprites", () => {
+  const el = makeElement();
+  const backdrop = new GridBackdrop(el);
+  backdrop.setSprite(null);
+  assert.equal(backdrop.ready, false);
+  backdrop.update({ camera: { x: 0, y: 0 }, viewW: 538, viewH: 405, zoom: 1 });
+  assert.equal(el.style.backgroundImage, undefined);
+
+  const broken = new GridBackdrop(el);
+  broken.setSprite({ toDataURL: () => { throw new Error("no canvas"); } });
+  assert.equal(broken.ready, false);
+
+  const none = new GridBackdrop(null);
+  none.setSprite({ toDataURL: () => "data:," });
+  none.update({ camera: { x: 0, y: 0 }, viewW: 538, viewH: 405, zoom: 1 });
+  assert.equal(none.ready, false);
 });

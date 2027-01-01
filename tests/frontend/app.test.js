@@ -26,6 +26,7 @@ function createApp(t, options = {}) {
 
   const elements = {
     map: makeCanvasElement(),
+    gridBackdrop: makeElement(),
     empty: makeElement(),
     emptyTitle: makeElement(),
     emptySub: makeElement(),

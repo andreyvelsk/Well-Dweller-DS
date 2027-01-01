@@ -51,11 +51,21 @@ export const TRAVEL_HIT_PADDING = 8; // CSS px added around the marker sprite
 export const TRAVEL_HIT_MIN_SIZE = 36; // CSS px minimum touch target side
 
 export const GRID_SPRITE = "s_map_small";
+// Faint tiled background grid behind the map (same sprite the game draws
+// behind its map screen). The game tiles the 100x100 sprite at 2/3 scale in
+// map/world coordinates, so one tile spans 66.667 canonical px and pans/zooms
+// with the map.
+export const GRID_BACKDROP = Object.freeze({
+  sprite: "s_map_grid",
+  tile: 200 / 3,
+  opacity: 0.35,
+});
 export const MAP_SPRITES = Object.freeze([
   "s_map_small",
   "s_map_zoom",
   "s_map_zoom2",
   "s_map_zoom3",
+  GRID_BACKDROP.sprite,
 ]);
 export const PLAYER_SPRITES = Object.freeze([
   "s_player_map_ic",
@@ -69,6 +79,7 @@ export const REQUIRED_SPRITES = Object.freeze([
   "s_map_zoom",
   "s_map_zoom2",
   "s_map_zoom3",
+  GRID_BACKDROP.sprite,
   PLAYER_ICON_SPRITE,
   PLAYER_RING_SPRITE,
 ]);

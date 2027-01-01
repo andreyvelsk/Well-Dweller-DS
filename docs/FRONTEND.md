@@ -19,6 +19,7 @@ page/
 │   ├── layout.css          full-screen canvas and drag cursor
 │   ├── controls.css        toolbar buttons, icons, active/style states
 │   └── overlays.css        waiting overlay, player marker, travel outline, toast
+│   (layout.css also positions the #gridBackdrop background layer)
 └── js/
     ├── main.js             creates the App, wires droiddeck.onMessage, starts it
     ├── config.js           geometry, zoom limits, sprite names/patterns, URLs
@@ -34,7 +35,7 @@ page/
     │                       MapRenderer (DPR sizing, frame transform, dispatch)
     ├── input/              MapGestures: pointer pan, pinch zoom, save-tent hold
     ├── ui/                 EmptyOverlay, MapToolbar, PlayerMarkerOverlay,
-    │                       TravelIndicator, Toast, snapOverlay
+    │                       GridBackdrop, TravelIndicator, Toast, snapOverlay
     └── app/                App composition root: app state, protocol dispatch,
                             follow animation, render scheduling
 ```
@@ -47,6 +48,13 @@ unit-tested or reused without the controller.
 
 ## What it renders
 
+- **Background grid** — a faint tiled grid behind the map (canvas is
+  transparent, so the `#gridBackdrop` layer shows through). It uses the
+  runtime-extracted `s_map_grid` sprite (100×100, 1 px line at the top/left
+  edge) tiled at 66.667 canonical px, i.e. the 2/3 sprite scale the game uses
+  behind its map screen. Tiles are aligned in canonical map coordinates via
+  `background-size`/`background-position`, so the grid pans and zooms with the
+  camera; opacity is 0.35.
 - **Cell (grid) mode** — `s_map_small` (2580×900) extracted from `data.win`,
   masked by the live `map_full` mask (`'2'` explored cells are opaque; just
   outside their boundary neighbouring art fades out over 6 canonical px).
@@ -80,7 +88,8 @@ unit-tested or reused without the controller.
 (`page/js/core/stream-cursor.js`) (never loading the whole 408 MB file into JS
 memory).
 It reads the `FORM`/`GEN8` header and chunk table, keeps `SPRT`, `TPAG` and
-`STRG`, then reads the `TXTR` table at its chunk offset. Texture entries and
+`STRG`, then reads the `TXTR` table at its chunk offset. Besides the map,
+player and marker sprites it extracts `s_map_grid` for the backdrop grid. Texture entries and
 their PNG blobs are collected by absolute file offset via `StreamCursor`;
 PNG pages are decoded with `Image` and cropped into canvases with
 `sprite.width`/`height` and the `TPAG` source/target rectangles. Only the

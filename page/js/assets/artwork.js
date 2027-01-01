@@ -1,4 +1,5 @@
 import {
+  GRID_BACKDROP,
   GRID_SPRITE,
   MARKER_SPRITE_RX,
   PAINTED,
@@ -56,6 +57,14 @@ export async function buildArtwork(selected, pageRange) {
     1
   );
 
+  const backdropSelected = selected[GRID_BACKDROP.sprite];
+  const backgroundGrid = cropSprite(
+    decoded[backdropSelected.tp.page],
+    backdropSelected.spr,
+    backdropSelected.tp,
+    1
+  );
+
   const paintedPages = PAINTED.pages.map((def) => {
     const s = selected[def.name];
     return {
@@ -87,6 +96,7 @@ export async function buildArtwork(selected, pageRange) {
     width: gridSprite.width,
     height: gridSprite.height,
     gridSprite,
+    backgroundGrid,
     paintedPages,
     markerImages,
     markerMeta,
