@@ -54,7 +54,7 @@ export const PLAYER_SPRITES = Object.freeze([
 ]);
 export const PLAYER_ICON_SPRITE = "s_player_map_ic";
 export const PLAYER_RING_SPRITE = "s_marker_map_zoom2";
-export const MARKER_SPRITE_RX = /^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon)$/;
+export const MARKER_SPRITE_RX = /^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon|s_castle_icon)$/;
 export const REQUIRED_SPRITES = Object.freeze([
   GRID_SPRITE,
   "s_map_zoom",

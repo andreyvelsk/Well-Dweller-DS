@@ -65,7 +65,7 @@ unit-tested or reused without the controller.
 - Markers from `markers.items` use `marker.x/y` + `sprite` in cell mode and
   `marker.x_zoom/y_zoom` + `sprite_zoom` in painted mode, with sprites
   extracted from `data.win` at runtime. Names match
-  `^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon)$`;
+  `^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon|s_castle_icon)$`;
   size and origin come from the game's `SPRT` entries. Unknown sprites fall
   back to a dot.
 - Controls use inline SVG icons (UI only, not game assets). There is no

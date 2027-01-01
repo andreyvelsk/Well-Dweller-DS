@@ -271,7 +271,7 @@ game's texture pages in the WebView:
   (3440×3520, cropped at 0.5× for display);
 - `s_player_map_ic`, `s_marker_map_zoom2` — player icon and ring;
 - marker sprites matching
-  `^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon)$`.
+  `^(s_star\d*|s_lockicon\d*|s_marker_map.*|s_map_major_mark.*|s_item_marker.*|s_pearl_map|s_spirits_icon|s_castle_icon)$`.
 
 The parser targets the bundled profile's GameMaker 2024.14 `data.win` layout;
 if the game updates its file layout, extraction fails visibly in the overlay

@@ -80,6 +80,7 @@ test("config: sprite lists and marker regex", () => {
     "s_item_marker_1",
     "s_pearl_map",
     "s_spirits_icon",
+    "s_castle_icon",
   ]) {
     assert.equal(MARKER_SPRITE_RX.test(name), true, name);
   }
