@@ -25,6 +25,9 @@ int wd_parse_rv_str(const uint8_t *rv, char *out, size_t outsz) {
     memcpy(&rc, hdr + 8, 4);
     memcpy(&ln, hdr + 12, 4);
     (void)rc;
+    /* The top bit of the descriptor length marks static/const strings;
+     * the actual byte length is in the low 31 bits. */
+    ln &= 0x7FFFFFFFU;
     if (!(ln > 0 && ln <= 64)) return 0;
     char tmp[68];
     if (!wd_rpm(sp, tmp, ln)) return 0;
@@ -53,6 +56,8 @@ int wd_rv_string_at(uint64_t rv_addr, char *out, size_t outsz) {
     memcpy(&rc, hdr + 8, 4);
     memcpy(&ln, hdr + 12, 4);
     (void)rc;
+    /* Static/const string descriptors set the top length bit. */
+    ln &= 0x7FFFFFFFU;
     if (!(ln > 0 && ln < 128 && ln + 1 <= outsz)) return 0;
     if (!wd_ptr_ok(chars)) return 0;
     char tmp[128];

@@ -188,19 +188,36 @@ int wd_markers_read(wd_marker_info *items, int max_items, int *out_count) {
     int nitems = 0;
     uint32_t nb = size / 16;
     for (uint32_t i = 0; i < nb && nitems < max_entries; i++) {
-        uint64_t node;
-        memcpy(&node, table + i * 16, 8);
-        if (node == 0) continue;
-        wd_marker_info m;
-        if (!marker_decode_wrapper_node(node, &m)) continue;
-        int dup = 0;
-        for (int j = 0; j < nitems; j++) {
-            if (strcmp(items[j].key, m.key) == 0) {
-                dup = 1;
-                break;
+        uint64_t head, tail;
+        memcpy(&head, table + i * 16, 8);
+        memcpy(&tail, table + i * 16 + 8, 8);
+        uint64_t node = head ? head : tail;
+        /* A bucket entry holds a doubly-linked collision list:
+         * { head, tail } with node+0 prev and node+8 next. Follow the
+         * chain from the head so colliding keys in the same bucket are
+         * all visited (the previous reader only saw the head node). */
+        for (int step = 0; node != 0 && step < 64 && nitems < max_entries; step++) {
+            if (!wd_ptr_ok(node)) break;
+            uint8_t link[16];
+            uint64_t next = 0;
+            if (wd_rpm(node, link, sizeof(link))) {
+                if (head) memcpy(&next, link + 8, 8);
+                else memcpy(&next, link, 8);
             }
+            wd_marker_info m;
+            if (marker_decode_wrapper_node(node, &m)) {
+                int dup = 0;
+                for (int j = 0; j < nitems; j++) {
+                    if (strcmp(items[j].key, m.key) == 0) {
+                        dup = 1;
+                        break;
+                    }
+                }
+                if (!dup) items[nitems++] = m;
+            }
+            if (next == node) break;
+            node = next;
         }
-        if (!dup) items[nitems++] = m;
     }
     qsort(items, (size_t)nitems, sizeof(wd_marker_info), marker_cmp_key);
     if (out_count) *out_count = nitems;

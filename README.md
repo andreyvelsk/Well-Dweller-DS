@@ -108,7 +108,9 @@ and the layered modules under `native/src/`:
 - resolves the live `_map_mark_wrapper` DS map through the runtime handle at
   `globals anchor + markers.handle_offset` and the GameMaker DS handle array
   pointer from the module base + profile RVA (no magic-block guessing);
-  marker discovery is enabled in the bundled profile;
+  marker discovery is enabled in the bundled profile and walks each bucket's
+  collision chain, decoding static/const marker strings whose length field
+  carries the `0x80000000` flag;
 - connects to DroidDeck's listening link on `127.0.0.1:27341`, sends the token
   as the first line, then a `hello` capability snapshot and live `state`,
   `map` and `markers` JSON lines (re-sending cached map/markers on reconnect);

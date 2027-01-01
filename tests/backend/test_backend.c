@@ -75,6 +75,14 @@ static uint64_t make_gm_string(const char *s) {
     return make_gm_string_len(s, strlen(s));
 }
 
+static uint64_t make_gm_string_len_flags(const char *s, size_t len, uint32_t flags) {
+    uint64_t chars = test_mem_alloc(len ? len : 1, 8);
+    if (len) test_mem_write(chars, s, len);
+    uint64_t desc = test_mem_alloc(16, 8);
+    put_desc(desc, chars, 1, flags | (uint32_t)len);
+    return desc;
+}
+
 static void make_rv_string_at(uint64_t addr, const char *s) {
     uint64_t desc = make_gm_string(s);
     test_mem_write_u64(addr, desc);
@@ -244,6 +252,24 @@ static void test_rvalue(void) {
     test_mem_write_u32(rvBig + 8, 0);
     test_mem_write_u32(rvBig + 12, 1);
     CK_INT(wd_rv_string_at(rvBig, out, sizeof(out)), 0);
+
+    // Static/const YYStrings set the top bit of the descriptor length; the
+    // actual byte length is in the low 31 bits.
+    uint64_t staticDesc = make_gm_string_len_flags("AD_31", 5, 0x80000000U);
+    uint64_t rvStatic = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvStatic, staticDesc);
+    test_mem_write_u32(rvStatic + 8, 0);
+    test_mem_write_u32(rvStatic + 12, 1);
+    CK_INT(wd_parse_rv_str(test_mem_at(rvStatic, 16), out, sizeof(out)), 1);
+    ck_str("parse_rv_str static", out, "AD_31");
+    CK_INT(wd_rv_string_at(rvStatic, out, sizeof(out)), 1);
+    ck_str("rv_string_at static", out, "AD_31");
+    uint64_t staticLongDesc = make_gm_string_len_flags("long", 4, 0x80000000U | 128U);
+    uint64_t rvStaticLong = test_mem_alloc(16, 8);
+    test_mem_write_u64(rvStaticLong, staticLongDesc);
+    test_mem_write_u32(rvStaticLong + 8, 0);
+    test_mem_write_u32(rvStaticLong + 12, 1);
+    CK_INT(wd_rv_string_at(rvStaticLong, out, sizeof(out)), 0);
 
     // Real values.
     uint64_t realRv = test_mem_alloc(16, 8);
@@ -798,6 +824,21 @@ static void marker_table_put(MarkerTable *mt, uint32_t bucket, uint64_t node) {
     test_mem_write_u64(mt->data + (uint64_t)bucket * 16, node);
 }
 
+/* Real DS map buckets store { head, tail } of a collision list. Nodes are
+ * doubly linked via node+0 (prev) and node+8 (next). */
+static void marker_table_put_chain(MarkerTable *mt, uint32_t bucket,
+                                   uint64_t head, uint64_t tail) {
+    if (bucket >= mt->buckets) return;
+    uint64_t addr = mt->data + (uint64_t)bucket * 16;
+    test_mem_write_u64(addr, head);
+    test_mem_write_u64(addr + 8, tail);
+}
+
+static void marker_node_link(uint64_t node, uint64_t prev, uint64_t next) {
+    test_mem_write_u64(node, prev);
+    test_mem_write_u64(node + 8, next);
+}
+
 typedef struct {
     uint64_t obj;
     uint64_t gc;
@@ -992,6 +1033,98 @@ static void test_markers(void) {
     wd_markers_mark_invalid();
     CK_INT(wd_markers_found(), 0);
     CK_INT(wd_markers_read(items, 8, &count), 0);
+}
+
+static void test_markers_collisions_and_static_strings(void) {
+    test_mem_reset();
+    wd_markers_set_anchor(0);
+    wd_markers_mark_invalid();
+    marker_registry_init();
+
+    MarkerTable mt = make_marker_table_slot(128, 7);
+
+    // A collision bucket holds a linked list: head in qword 0, tail in
+    // qword 1, with node+8 pointing to the next colliding node. All entries
+    // in the chain must be returned, not just the head.
+    MarkerBuilder mb1, mb2, mb3;
+    uint64_t node1 = build_marker(&mb1, "star-87.50,-25.50", "AD_10",
+                                  "s_star5", "s_star5", 87.5, 25.5, 87.5, 25.5,
+                                  1, 0, 1, 0, 0, 0, NULL);
+    uint64_t node2 = build_marker(&mb2, "AD_244416,2336", "AD_24",
+                                  "s_lockicon", "s_lockicon", 84.4, 31.85,
+                                  83.86, 32.62, 1, 0, 1, 0, 0, 0, NULL);
+    uint64_t node3 = build_marker(&mb3, "80,27", "AD_05",
+                                  "s_marker_map_save", "s_marker_map_save",
+                                  80, 27, 80, 26.5, 0, 1, 0, 0, 1, 7, NULL);
+    marker_node_link(node1, 0, node2);
+    marker_node_link(node2, node1, node3);
+    marker_node_link(node3, node2, 0);
+    marker_table_put_chain(&mt, 3, node1, node3);
+
+    // Marker strings can be static YYStrings with the top length bit set
+    // (as in the game's "custom78,30" major marker with flagged key/room
+    // strings). They must still decode and be emitted.
+    MarkerBuilder mb4;
+    uint64_t node4 = build_marker(&mb4, "custom78,30", "AD_31",
+                                  "s_map_major_mark", "s_map_major_mark",
+                                  78, 30, 78, 30, 1, 0, 1, 1, 0, 0, NULL);
+    const wd_profile *p = test_profile();
+    for (int i = 0; i < mb4.idx; i++) {
+        uint64_t entry = mb4.table + (uint64_t)i * 16;
+        uint32_t lo = 0;
+        memcpy(&lo, test_mem_at(entry + 8, 4), 4);
+        if (lo == p->fid_key || lo == p->fid_room ||
+            lo == p->fid_sprite || lo == p->fid_sprite_zoom) {
+            uint64_t vptr = 0;
+            memcpy(&vptr, test_mem_at(entry, 8), 8);
+            uint64_t desc = 0;
+            memcpy(&desc, test_mem_at(vptr, 8), 8);
+            uint32_t rc = 0, ln = 0;
+            memcpy(&rc, test_mem_at(desc + 8, 4), 4);
+            memcpy(&ln, test_mem_at(desc + 12, 4), 4);
+            test_mem_write_u32(desc + 12, ln | 0x80000000U);
+            (void)rc;
+        }
+    }
+    uint64_t node4_keyptr = 0;
+    memcpy(&node4_keyptr, test_mem_at(node4 + 24, 8), 8);
+    uint64_t node4_keydesc = 0;
+    memcpy(&node4_keydesc, test_mem_at(node4_keyptr, 8), 8);
+    uint32_t node4_keylen = 0;
+    memcpy(&node4_keylen, test_mem_at(node4_keydesc + 12, 4), 4);
+    test_mem_write_u32(node4_keydesc + 12, node4_keylen | 0x80000000U);
+    marker_table_put(&mt, 7, node4);
+    marker_set_live_handle(g_marker_anchor, 7);
+
+    CK_INT(wd_markers_discover(), 1);
+    wd_marker_info items[8];
+    int count = 0;
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 4);
+
+    ck_str("chain key 0", items[0].key, "80,27");
+    ck_str("chain sprite 0", items[0].sprite, "s_marker_map_save");
+    ck_double(items[0].image_index, 7);
+    ck_str("chain key 1", items[1].key, "AD_244416,2336");
+    ck_str("chain room 1", items[1].room, "AD_24");
+    ck_str("chain sprite 1", items[1].sprite, "s_lockicon");
+    ck_double(items[1].y_zoom, 32.62);
+    ck_str("static key", items[2].key, "custom78,30");
+    ck_str("static room", items[2].room, "AD_31");
+    ck_str("static sprite", items[2].sprite, "s_map_major_mark");
+    ck_str("static sprite_zoom", items[2].sprite_zoom, "s_map_major_mark");
+    CK_INT(items[2].destroy, 1);
+    ck_str("chain key 3", items[3].key, "star-87.50,-25.50");
+
+    // A malformed self-loop must not hang the reader.
+    marker_node_link(node1, node1, node1);
+    marker_table_put_chain(&mt, 3, node1, node1);
+    CK_INT(wd_markers_read(items, 8, &count), 1);
+    CK_INT(count, 2);
+    ck_str("self-loop key 0", items[0].key, "custom78,30");
+    ck_str("self-loop key 1", items[1].key, "star-87.50,-25.50");
+
+    wd_markers_mark_invalid();
 }
 
 static void test_markers_rehash_and_restart(void) {
@@ -1365,6 +1498,7 @@ int main(void) {
         {"map candidates", test_map_candidates},
         {"map find/adopt/poll", test_map_find_adopt_poll},
         {"markers decode/read/discover", test_markers},
+        {"markers bucket chains and static strings", test_markers_collisions_and_static_strings},
         {"markers rehash and restart", test_markers_rehash_and_restart},
         {"backend status", test_backend_status},
         {"messages state full", test_messages_state_full},

@@ -217,7 +217,16 @@ All layout constants come from the selected profile. For the bundled
     for build 1.0) points to the DS handle array; `array[handle]` gives a
     slot, `slot[0]` gives a record, `record[0]` gives the table data pointer;
   - `data_ptr - 0x18` must contain the allocator header
-    `table_magic_0000_size`; buckets start at `magic_addr + data_offset`.
+    `table_magic_0000_size`; 16-byte buckets start at
+    `magic_addr + data_offset`. Each bucket holds `{head, tail}` pointers to a
+    doubly-linked collision list (`node+0` previous, `node+8` next); the
+    reader walks the full chain from the head, so colliding keys in the same
+    bucket are not lost (for example the `AD_244416,2336` lock shares a bucket
+    with a star marker);
+  - marker key/room/sprite strings can be static/const YYStrings whose
+    descriptor length has the `0x80000000` flag bit set (e.g. the
+    `custom78,30` major marker). String decoding masks that flag before
+    checking the byte length.
   The chain is resolved on every read, so table reallocation and handle
   changes (save reload/new game) are followed automatically. Stale magic
   blocks, hidden/teleport wrappers and save JSON maps in memory are ignored.
